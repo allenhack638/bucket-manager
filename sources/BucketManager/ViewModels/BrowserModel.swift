@@ -1,6 +1,16 @@
 import AppKit
 import Foundation
 
+/// What Copy, Move or Paste does with destination objects that already exist.
+enum CopyConflictChoice {
+    case replace, keepBoth, skip
+}
+
+/// Asked once per Copy, Move or Paste when some destinations already exist:
+/// the existing destination keys and how many items are being copied. Nil
+/// cancels the whole operation.
+typealias CopyConflictResolver = @MainActor (_ existing: [String], _ total: Int) async -> CopyConflictChoice?
+
 @MainActor
 final class BrowserModel {
     enum SortColumn: String {
@@ -67,7 +77,7 @@ final class BrowserModel {
     private var sortColumn: SortColumn = .name
     private var sortAscending = true
     private var clipboard: [ClipboardItem] = []
-    private var clipboardIsCut = false
+    private(set) var clipboardIsCut = false
     private var pasteInFlight = false
 
     private var listingRequestID = 0
@@ -1315,7 +1325,8 @@ final class BrowserModel {
         toBucket: String,
         toPrefix: String,
         move: Bool,
-        toAccount: Account? = nil
+        toAccount: Account? = nil,
+        resolveConflicts resolver: CopyConflictResolver? = nil
     ) async {
         let selected = selected.filter { !$0.isDeleted }
         guard let account = selectedAccount, let bucket = selectedBucket, !selected.isEmpty else { return }
@@ -1332,18 +1343,55 @@ final class BrowserModel {
                 destinationAccount: toAccount,
                 destinationBucket: toBucket,
                 destinationPrefix: toPrefix,
-                move: move
+                move: move,
+                resolver: resolver
             )
             return
         }
         isBusy = true
         status = "\(move ? "Moving" : "Copying") \(selected.count) object\(selected.count == 1 ? "" : "s")…"
         onChromeChange?()
+        // Destinations that already exist are resolved up front; copying onto
+        // the source itself is left out here and refused per item below.
+        let objects = selected.filter { $0.kind == .object }
+        let checked = objects.filter { !(toBucket == bucket && toPrefix + $0.displayName == $0.key) }
+        var destinationFor: [String: String] = [:]
+        var skipped = 0
+        do {
+            let planned = checked.map { toPrefix + $0.displayName }
+            if !planned.isEmpty {
+                status = "Checking destination…"
+                onChromeChange?()
+            }
+            let existing = try await existingDestinations(
+                planned.map { ($0, true) }, account: account, secret: secret, bucket: toBucket
+            )
+            guard let resolved = try await resolveConflicts(
+                planned: planned, existing: existing, resolver: resolver,
+                deniedMeansMissing: Set(planned),
+                account: account, secret: secret, bucket: toBucket
+            ) else {
+                status = "Ready"
+                isBusy = false
+                onChromeChange?()
+                return
+            }
+            for (item, destination) in zip(checked, resolved) {
+                if let destination { destinationFor[item.key] = destination } else { skipped += 1 }
+            }
+        } catch {
+            isBusy = false
+            setError(error)
+            onChromeChange?()
+            return
+        }
         let results = await withTaskGroup(of: (String, String?).self) { group in
-            for item in selected where item.kind == .object {
+            for item in objects {
+                let isSelf = toBucket == bucket && toPrefix + item.displayName == item.key
+                guard isSelf || destinationFor[item.key] != nil else { continue }
+                let destination = destinationFor[item.key] ?? item.key
                 group.addTask { [service, account, secret, bucket] in
-                    let destination = toPrefix + item.displayName
-                    if toBucket == bucket && destination == item.key {
+                    if isSelf {
                         return (item.key, "Cannot copy an object onto itself.")
                     }
                     do {
@@ -1387,6 +1435,8 @@ final class BrowserModel {
         if !failures.isEmpty {
             errorMessage = failures.joined(separator: "\n")
             status = "Some \(move ? "moves" : "copies") failed"
+        } else if skipped > 0 {
+            status = "Skipped \(skipped) existing object\(skipped == 1 ? "" : "s")"
         }
         auditOperation(
             event: move ? "objects.moved" : "objects.copied",
@@ -1398,8 +1448,9 @@ final class BrowserModel {
             key: toPrefix,
             outcome: failures.isEmpty ? "success" : "failure",
             metadata: [
-                "count": String(selected.count),
+                "count": String(selected.count - skipped),
                 "failed": String(failures.count),
+                "skipped": String(skipped),
                 "sourceBucket": bucket,
                 "sourcePrefix": prefix
             ]
@@ -1423,7 +1474,8 @@ final class BrowserModel {
         destinationAccount: Account,
         destinationBucket: String,
         destinationPrefix: String,
-        move: Bool
+        move: Bool,
+        resolver: CopyConflictResolver?
     ) async {
         guard !destinationBucket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             setError(NSError(domain: "BucketManager", code: 4, userInfo: [
@@ -1507,32 +1559,40 @@ final class BrowserModel {
             return
         }
 
-        var conflicts: [String] = []
+        var skipped = 0
+        status = "Checking destination…"
+        onChromeChange?()
         do {
-            for entry in entries {
-                do {
-                    _ = try await service.objectDetails(
-                        account: destinationAccount,
-                        secret: destinationSecret,
-                        bucket: destinationBucket,
-                        key: entry.destinationKey
-                    )
-                    conflicts.append(entry.destinationKey)
-                } catch {
-                    if !isNotFound(error) { throw error }
-                }
+            let existing = try await existingDestinations(
+                entries.map { ($0.destinationKey, false) },
+                account: destinationAccount, secret: destinationSecret, bucket: destinationBucket
+            )
+            guard let resolved = try await resolveConflicts(
+                planned: entries.map(\.destinationKey), existing: existing, resolver: resolver,
+                account: destinationAccount, secret: destinationSecret, bucket: destinationBucket
+            ) else {
+                status = "Ready"
+                isBusy = false
+                onChromeChange?()
+                return
             }
+            entries = zip(entries, resolved).compactMap { entry, destination in
+                guard let destination else { return nil }
+                return CopyEntry(
+                    sourceKey: entry.sourceKey, destinationKey: destination,
+                    size: entry.size, eTag: entry.eTag
+                )
+            }
+            skipped = resolved.count - entries.count
         } catch {
             isBusy = false
             setError(error)
             onChromeChange?()
             return
         }
-        guard conflicts.isEmpty else {
+        guard !entries.isEmpty else {
+            status = "Skipped \(skipped) existing object\(skipped == 1 ? "" : "s")"
             isBusy = false
-            setError(NSError(domain: "BucketManager", code: 8, userInfo: [
-                NSLocalizedDescriptionKey: "Destination already contains \(conflicts.count) object(s); choose an empty prefix."
-            ]))
             onChromeChange?()
             return
         }
@@ -1566,6 +1626,7 @@ final class BrowserModel {
                 "destinationAccount": destinationAccount.displayName,
                 "destinationBucket": destinationBucket,
                 "destinationPrefix": prefix,
+                "skipped": String(skipped),
                 "sourceBucket": sourceBucket
             ]
         )
@@ -1578,6 +1639,7 @@ final class BrowserModel {
         }
         folderStats.invalidate(accountID: destinationAccount.id, bucket: destinationBucket, prefix: prefix)
         status = "Queued \(entries.count) \(move ? "move" : "copy")\(entries.count == 1 ? "" : "s")"
+            + (skipped > 0 ? ", skipped \(skipped) existing" : "")
         isBusy = false
         onChromeChange?()
     }
@@ -1593,6 +1655,84 @@ final class BrowserModel {
             account.region.lowercased(),
             String(account.usePathStyle)
         ].joined(separator: "|")
+    }
+
+    /// The planned destination keys that already exist. A key whose
+    /// `deniedMeansMissing` flag is set counts as free when HEAD is denied:
+    /// same-account copies worked before without read access to the
+    /// destination. Any other failure is thrown.
+    private func existingDestinations(
+        _ keys: [(key: String, deniedMeansMissing: Bool)],
+        account: Account, secret: String, bucket: String
+    ) async throws -> Set<String> {
+        var existing = Set<String>()
+        // A folder marker ("photos/") that already exists is the same empty
+        // folder, so it never counts as a conflict.
+        for entry in keys where !entry.key.hasSuffix("/") {
+            do {
+                _ = try await service.objectDetails(account: account, secret: secret, bucket: bucket, key: entry.key)
+                existing.insert(entry.key)
+            } catch {
+                if isNotFound(error) || (entry.deniedMeansMissing && isAccessDenied(error)) { continue }
+                throw error
+            }
+        }
+        return existing
+    }
+
+    /// Applies the user's conflict choice to planned destination keys.
+    /// Returns one destination per planned key (nil = skip it), or nil when
+    /// the user cancels. Without a resolver an existing destination is an
+    /// error, so nothing is ever overwritten silently.
+    private func resolveConflicts(
+        planned: [String],
+        existing: Set<String>,
+        resolver: CopyConflictResolver?,
+        deniedMeansMissing: Set<String> = [],
+        account: Account, secret: String, bucket: String
+    ) async throws -> [String?]? {
+        guard !existing.isEmpty else { return planned }
+        guard let resolver else {
+            let message = existing.count == 1
+                ? "Destination already contains \(existing.first ?? "")."
+                : "Destination already contains \(existing.count) of the objects."
+            throw NSError(domain: "BucketManager", code: 8, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        let ordered = planned.filter { existing.contains($0) }
+        guard let choice = await resolver(ordered, planned.count) else { return nil }
+        switch choice {
+        case .replace:
+            return planned
+        case .skip:
+            return planned.map { existing.contains($0) ? nil : $0 }
+        case .keepBoth:
+            var taken = Set(planned)
+            var resolved: [String?] = []
+            for key in planned {
+                guard existing.contains(key) else { resolved.append(key); continue }
+                var counter = 2
+                var candidate = S3Key.numbered(key, counter)
+                while true {
+                    if !taken.contains(candidate) {
+                        let found = try await existingDestinations(
+                            [(candidate, deniedMeansMissing.contains(key))],
+                            account: account, secret: secret, bucket: bucket
+                        )
+                        if found.isEmpty { break }
+                    }
+                    counter += 1
+                    guard counter <= 1_000 else {
+                        throw NSError(domain: "BucketManager", code: 9, userInfo: [
+                            NSLocalizedDescriptionKey: "No free numbered name for \(key)."
+                        ])
+                    }
+                    candidate = S3Key.numbered(key, counter)
+                }
+                taken.insert(candidate)
+                resolved.append(candidate)
+            }
+            return resolved
+        }
     }
 
     /// True when HEAD finds the key; false only on a definite 404. Any other
@@ -1643,7 +1783,7 @@ final class BrowserModel {
 
     var hasClipboard: Bool { !clipboard.isEmpty }
 
-    func paste() async {
+    func paste(resolveConflicts resolver: CopyConflictResolver? = nil) async {
         guard !pasteInFlight else { return }
         pasteInFlight = true
         defer { pasteInFlight = false }
@@ -1686,36 +1826,48 @@ final class BrowserModel {
                 ]))
                 return
             }
-            do {
-                _ = try await service.objectDetails(
-                    account: account, secret: secret, bucket: bucket, key: destination
-                )
-                setError(NSError(domain: "BucketManager", code: 8, userInfo: [
-                    NSLocalizedDescriptionKey: "Destination already contains \(destination)."
-                ]), keys: [destination])
+        }
+        let planned = entries.map { targetPrefix + String($0.key.split(separator: "/").last ?? "object") }
+        let destinationFor: [String?]
+        status = "Checking destination…"
+        onChromeChange?()
+        do {
+            let deniedMeansMissing = zip(entries, planned).filter { $0.0.accountID == account.id }.map(\.1)
+            let existing = try await existingDestinations(
+                planned.map { ($0, deniedMeansMissing.contains($0)) },
+                account: account, secret: secret, bucket: bucket
+            )
+            guard let resolved = try await resolveConflicts(
+                planned: planned, existing: existing, resolver: resolver,
+                deniedMeansMissing: Set(deniedMeansMissing),
+                account: account, secret: secret, bucket: bucket
+            ) else {
+                status = "Ready"
+                onChromeChange?()
                 return
-            } catch {
-                // Same-account pastes worked before without read access to the
-                // destination; keep that, and only block on a real conflict.
-                let sameAccount = sourceAccount.id == account.id
-                guard isNotFound(error) || (sameAccount && isAccessDenied(error)) else {
-                    setError(error)
-                    return
-                }
             }
+            destinationFor = resolved
+        } catch {
+            setError(error, keys: planned)
+            return
+        }
+        let skipped = destinationFor.filter { $0 == nil }.count
+        guard skipped < entries.count else {
+            status = "Skipped \(skipped) existing object\(skipped == 1 ? "" : "s")"
+            onChromeChange?()
+            return
         }
         isBusy = true
-        status = "Pasting \(entries.count) object(s)…"
+        status = "Pasting \(entries.count - skipped) object(s)…"
         onChromeChange?()
         var queued = 0
         do {
-            for entry in entries {
+            for (entry, resolved) in zip(entries, destinationFor) {
+                guard let destination = resolved else { continue }
                 guard let sourceAccount = accounts.account(id: entry.accountID) else {
                     throw S3ServiceError.missingCredentials
                 }
                 let sourceSecret = try accounts.secret(for: sourceAccount)
-                let name = String(entry.key.split(separator: "/").last ?? "object")
-                let destination = targetPrefix + name
                 if sourceAccount.id == account.id {
                     try await service.copyObject(
                         account: account, secret: secret,
@@ -1747,7 +1899,7 @@ final class BrowserModel {
             appendLog(
                 queued > 0
                     ? "Queued \(queued) cross-account paste(s) into \(bucket)/\(targetPrefix)"
-                    : "Pasted \(entries.count) object(s) into \(bucket)/\(targetPrefix)"
+                    : "Pasted \(entries.count - skipped) object(s) into \(bucket)/\(targetPrefix)"
             )
             auditOperation(
                 event: isCut ? "clipboard.moved" : "clipboard.copied",
@@ -1756,13 +1908,22 @@ final class BrowserModel {
                 bucket: bucket,
                 key: targetPrefix,
                 metadata: [
-                    "count": String(entries.count),
+                    "count": String(entries.count - skipped),
+                    "skipped": String(skipped),
                     "queuedCrossAccount": String(queued)
                 ]
             )
             let pastedEntries = entries
-            if isCut, clipboard == entries { clipboard = [] }
+            // Skipped items were not moved, so they stay cut for another paste.
+            if isCut, clipboard == entries {
+                clipboard = zip(entries, destinationFor).filter { $0.1 == nil }.map(\.0)
+            }
             status = queued > 0 ? "Queued \(queued) cross-account transfer\(queued == 1 ? "" : "s")" : "Ready"
+            if skipped > 0 {
+                status = queued > 0
+                    ? status + ", skipped \(skipped) existing"
+                    : "Skipped \(skipped) existing object\(skipped == 1 ? "" : "s")"
+            }
             for entry in pastedEntries {
                 let sourcePrefix = S3Key.parentPrefix(of: entry.key)
                 folderStats.invalidate(accountID: entry.accountID, bucket: entry.bucket, prefix: sourcePrefix)

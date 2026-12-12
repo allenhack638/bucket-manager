@@ -1511,6 +1511,156 @@ enum E2E {
                       "destination conflict is explained")
                 try? FileManager.default.removeItem(at: existingURL)
 
+                // Copy, Move and Paste ask what to do with destinations that
+                // already exist: Cancel, Skip, Keep Both or Replace.
+                do {
+                    func put(_ owner: Account, _ ownerSecret: String, _ key: String, _ body: String) async {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("e2e-conflict-\(UUID().uuidString).txt")
+                        try? Data(body.utf8).write(to: url)
+                        try? await service.upload(
+                            account: owner, secret: ownerSecret, bucket: "alpha",
+                            key: key, from: url, progress: { _ in }
+                        )
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                    func size(_ owner: Account, _ ownerSecret: String, _ key: String) async -> Int64? {
+                        try? await service.objectDetails(
+                            account: owner, secret: ownerSecret, bucket: "alpha", key: key
+                        ).contentLength
+                    }
+                    func listed(_ key: String, _ length: Int64) -> S3Item {
+                        S3Item.listed(key: key, size: length, lastModified: nil, storageClass: nil, eTag: nil)
+                    }
+                    await put(account, secret, "conflict-src/a.txt", "source!")
+                    await put(account, secret, "conflict-dst/a.txt", "old")
+                    let source = listed("conflict-src/a.txt", 7)
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-src/")
+                    _ = await waitUntil { !model.isBusy }
+
+                    await model.copy(items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account)
+                    let refusedSize = await size(account, secret, "conflict-dst/a.txt")
+                    check(refusedSize == 3
+                            && model.errorMessage?.lowercased().contains("destination already") == true,
+                          "same-account Copy to no longer overwrites an existing object silently")
+
+                    var asked: [String] = []
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account,
+                        resolveConflicts: { existing, _ in asked = existing; return nil }
+                    )
+                    let afterCancel = await size(account, secret, "conflict-dst/a (2).txt")
+                    let cancelOriginal = await size(account, secret, "conflict-dst/a.txt")
+                    check(asked == ["conflict-dst/a.txt"] && afterCancel == nil && cancelOriginal == 3,
+                          "the conflict prompt names the existing object, and Cancel copies nothing")
+
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account,
+                        resolveConflicts: { _, _ in .skip }
+                    )
+                    let skippedSize = await size(account, secret, "conflict-dst/a.txt")
+                    check(skippedSize == 3 && model.status.hasPrefix("Skipped 1"),
+                          "Skip leaves the existing object and says so")
+
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account,
+                        resolveConflicts: { _, _ in .keepBoth }
+                    )
+                    let keptOriginal = await size(account, secret, "conflict-dst/a.txt")
+                    let keptCopy = await size(account, secret, "conflict-dst/a (2).txt")
+                    check(keptOriginal == 3 && keptCopy == 7,
+                          "Keep Both copies under a numbered name and keeps the original")
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account,
+                        resolveConflicts: { _, _ in .keepBoth }
+                    )
+                    check(await size(account, secret, "conflict-dst/a (3).txt") == 7,
+                          "Keep Both takes the next free number")
+
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account,
+                        resolveConflicts: { _, _ in .replace }
+                    )
+                    check(await size(account, secret, "conflict-dst/a.txt") == 7, "Replace overwrites the existing object")
+
+                    await put(account, secret, "conflict-src/m.txt", "move-me")
+                    await put(account, secret, "conflict-dst/m.txt", "x")
+                    await model.copy(
+                        items: [listed("conflict-src/m.txt", 7)], toBucket: "alpha", toPrefix: "conflict-dst/",
+                        move: true, toAccount: account, resolveConflicts: { _, _ in .keepBoth }
+                    )
+                    let movedSource = await size(account, secret, "conflict-src/m.txt")
+                    let movedCopy = await size(account, secret, "conflict-dst/m (2).txt")
+                    let moveExisting = await size(account, secret, "conflict-dst/m.txt")
+                    check(movedSource == nil && movedCopy == 7 && moveExisting == 1,
+                          "Move with Keep Both moves under a numbered name")
+
+                    await put(destinationAccount, destinationSecret, "conflict-x/a.txt", "old")
+                    await model.copy(
+                        items: [source], toBucket: "alpha", toPrefix: "conflict-x/", move: false,
+                        toAccount: destinationAccount, resolveConflicts: { _, _ in .keepBoth }
+                    )
+                    let crossKept = await waitUntil(timeout: 30) {
+                        model.transfers.tasks.contains {
+                            $0.destinationKey == "conflict-x/a (2).txt" && $0.status == .completed
+                        }
+                    }
+                    let crossOriginal = await size(destinationAccount, destinationSecret, "conflict-x/a.txt")
+                    check(crossKept && crossOriginal == 3,
+                          "cross-account Copy with Keep Both uses a numbered name")
+
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-src/")
+                    _ = await waitUntil { !model.isBusy }
+                    model.setSelection(Set([source.key]))
+                    model.copySelectionToClipboard(cut: false)
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-dst/")
+                    _ = await waitUntil { !model.isBusy }
+                    await model.paste(resolveConflicts: { _, _ in .keepBoth })
+                    check(await size(account, secret, "conflict-dst/a (4).txt") == 7,
+                          "Paste with Keep Both uses the next free numbered name")
+                    await model.paste(resolveConflicts: { _, _ in .skip })
+                    let pasteSkipped = await size(account, secret, "conflict-dst/a (5).txt")
+                    check(pasteSkipped == nil && model.status.hasPrefix("Skipped 1"),
+                          "Paste with Skip copies nothing")
+
+                    // An existing folder marker is the same empty folder, not a conflict.
+                    await put(account, secret, "conflict-folder/", "")
+                    await put(account, secret, "conflict-folder/inner.txt", "inner")
+                    await put(destinationAccount, destinationSecret, "conflict-fx/conflict-folder/", "")
+                    var folderAsked = false
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "")
+                    _ = await waitUntil { !model.isBusy }
+                    await model.copy(
+                        items: [S3Item.listed(key: "conflict-folder/", size: nil, lastModified: nil, storageClass: nil, eTag: nil)],
+                        toBucket: "alpha", toPrefix: "conflict-fx/", move: false, toAccount: destinationAccount,
+                        resolveConflicts: { _, _ in folderAsked = true; return .keepBoth }
+                    )
+                    let folderCopied = await waitUntil(timeout: 30) {
+                        model.transfers.tasks.contains {
+                            $0.destinationKey == "conflict-fx/conflict-folder/inner.txt" && $0.status == .completed
+                        }
+                    }
+                    let strayMarker = await size(destinationAccount, destinationSecret, "conflict-fx/conflict-folder/ (2)")
+                    check(folderCopied && !folderAsked && strayMarker == nil,
+                          "an existing destination folder is not a conflict")
+
+                    // Cut items that Paste skips stay on the clipboard.
+                    await put(account, secret, "conflict-cut/a.txt", "cut-a")
+                    await put(account, secret, "conflict-cut/b.txt", "cut-b")
+                    await put(account, secret, "conflict-cut-dst/a.txt", "old")
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-cut/")
+                    _ = await waitUntil { !model.isBusy }
+                    model.setSelection(Set(["conflict-cut/a.txt", "conflict-cut/b.txt"]))
+                    model.copySelectionToClipboard(cut: true)
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-cut-dst/")
+                    _ = await waitUntil { !model.isBusy }
+                    await model.paste(resolveConflicts: { _, _ in .skip })
+                    let cutMoved = await size(account, secret, "conflict-cut-dst/b.txt")
+                    let cutKept = await size(account, secret, "conflict-cut/a.txt")
+                    check(cutMoved == 5 && cutKept == 5 && model.hasClipboard,
+                          "Paste after Cut moves the others and keeps skipped items on the clipboard")
+                }
+
                 let duplicateA = "dupe-a/same.txt"
                 let duplicateB = "dupe-b/same.txt"
                 for (key, value) in [(duplicateA, "a"), (duplicateB, "b")] {

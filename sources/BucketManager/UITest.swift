@@ -1532,6 +1532,52 @@ enum UITest {
                   "the chosen account filter survives a refresh")
         }
 
+        // Keep Both names, Open with several ticked rows, and the prompt shown
+        // when Copy, Move or Paste destinations already exist.
+        do {
+            check(S3Key.numbered("docs/report.pdf", 2) == "docs/report (2).pdf"
+                    && S3Key.numbered("README", 3) == "README (3)"
+                    && S3Key.numbered("a/.env", 2) == "a/.env (2)"
+                    && S3Key.numbered("a.b/archive.tar.gz", 2) == "a.b/archive.tar (2).gz",
+                  "Keep Both numbers the last name before its extension")
+
+            let file = { (key: String) in S3Item.listed(key: key, size: 1, lastModified: nil, storageClass: nil, eTag: nil) }
+            let folder = S3Item.listed(key: "photos/", size: nil, lastModified: nil, storageClass: nil, eTag: nil)
+            let mixed = BrowserViewController.openPlan(for: [folder, file("a.txt"), file("b.txt")])
+            check(mixed.files.map(\.key) == ["a.txt", "b.txt"] && mixed.folder == nil,
+                  "Open opens every ticked file and leaves folders alone")
+            let folders = BrowserViewController.openPlan(for: [folder])
+            check(folders.files.isEmpty && folders.folder?.key == "photos/",
+                  "Open goes into a ticked folder when no file is ticked")
+
+            let one = BrowserViewController.makeConflictAlert(existing: ["in/report.pdf"], total: 3, move: false)
+            check(one.buttons.map(\.title) == ["Keep Both", "Replace", "Skip", "Cancel"],
+                  "the conflict prompt offers Keep Both, Replace, Skip and Cancel")
+            check(one.messageText.contains("report.pdf") && one.informativeText.contains("report (2).pdf")
+                    && one.informativeText.contains("copies only the others"),
+                  "the conflict prompt names the file and its Keep Both name")
+            check(one.buttons[1].hasDestructiveAction, "Replace is marked as destructive")
+            let all = BrowserViewController.makeConflictAlert(existing: ["a", "b"], total: 2, move: true)
+            check(all.messageText.hasPrefix("2 of 2") && all.informativeText.contains("leaves them as they are"),
+                  "the conflict prompt counts the existing items")
+            check(BrowserViewController.conflictChoice(for: .alertFirstButtonReturn) == .keepBoth
+                    && BrowserViewController.conflictChoice(for: .alertSecondButtonReturn) == .replace
+                    && BrowserViewController.conflictChoice(for: .alertThirdButtonReturn) == .skip
+                    && BrowserViewController.conflictChoice(for: NSApplication.ModalResponse(rawValue: 1003)) == nil,
+                  "each conflict button maps to its choice, and Cancel cancels")
+
+            let openModel = BrowserModel(accounts: AccountStore(inMemoryAccounts: []))
+            openModel.loadDemoData()
+            openModel.setSelection([])
+            let openList = BrowserViewController(model: openModel)
+            _ = openList.view
+            openList.reload()
+            let openFiles = openModel.visibleItems.filter { $0.kind == .object && !$0.isDeleted }.prefix(3)
+            for item in openFiles { openList.toggleRowSelection(key: item.key) }
+            check(openFiles.count == 3 && openList.testOpenItems.map(\.key) == openFiles.map(\.key),
+                  "Open acts on every ticked row, in list order")
+        }
+
         // In the file list only the checkboxes select: real clicks, a
         // double-click and the arrow keys on a row leave the selection alone.
         do {

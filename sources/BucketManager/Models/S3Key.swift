@@ -23,6 +23,19 @@ enum S3Key {
             .replacingOccurrences(of: ":", with: "_")
     }
 
+    /// The key with " (n)" before the extension of its last component, the
+    /// same style downloads use: "a/report.pdf" -> "a/report (2).pdf".
+    static func numbered(_ key: String, _ counter: Int) -> String {
+        let folder = parentPrefix(of: key)
+        let name = String(key.dropFirst(folder.count))
+        let ext = (name as NSString).pathExtension
+        let stem = (name as NSString).deletingPathExtension
+        let numberedName = ext.isEmpty || stem.isEmpty
+            ? "\(name) (\(counter))"
+            : "\(stem) (\(counter)).\(ext)"
+        return folder + numberedName
+    }
+
     static func safeRelativePath(_ key: String) -> String {
         key.split(separator: "/", omittingEmptySubsequences: true)
             .map { safeLocalName(String($0)) }
