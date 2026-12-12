@@ -552,6 +552,7 @@ final class BrowserViewController: NSViewController {
     }
 
     #if DEBUG
+    var testOpenItems: [S3Item] { openItems }
     var testTable: NSTableView { table }
     #endif
 
@@ -632,7 +633,8 @@ final class BrowserViewController: NSViewController {
         let hasLiveSelection = hasBucket && !model.liveSelection.isEmpty
         downloadButton?.isEnabled = hasLiveSelection
         deleteButton?.isEnabled = hasLiveSelection
-        openButton?.isEnabled = hasBucket && openTarget.map { $0.kind == .folder || !$0.isDeleted } == true
+        let openPlan = Self.openPlan(for: openItems)
+        openButton?.isEnabled = hasBucket && (!openPlan.files.isEmpty || openPlan.folder != nil)
         refreshButton?.isEnabled = model.selectedAccount != nil
         bookmarkButton?.isEnabled = hasBucket
         renameButton?.isEnabled = hasBucket && model.singleLiveObject != nil
@@ -769,16 +771,41 @@ final class BrowserViewController: NSViewController {
         Task { await model.loadMore() }
     }
 
-    /// The row Open acts on: the clicked row, else the first selected one.
-    private var openTarget: S3Item? {
-        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        let visible = model.visibleItems
-        return visible.indices.contains(row) ? visible[row] : nil
+    /// The rows Open acts on: every ticked row, in list order. A right-click
+    /// on an unticked row ticks it first, so the context menu needs no
+    /// special case.
+    private var openItems: [S3Item] {
+        let selected = Set(model.selectedItems.map(\.key))
+        return model.visibleItems.filter { selected.contains($0.key) }
     }
 
+    /// Open opens every live file among the rows. With no file it goes into
+    /// the first folder, since only one folder can be shown at a time.
+    static func openPlan(for items: [S3Item]) -> (files: [S3Item], folder: S3Item?) {
+        let files = items.filter { $0.kind == .object && !$0.isDeleted }
+        return (files, files.isEmpty ? items.first { $0.kind == .folder } : nil)
+    }
+
+    /// Opening more files than this at once asks first: each one is
+    /// downloaded and opened in its own app.
+    static let openWithoutAskingLimit = 10
+
     @objc func openSelected() {
-        guard let item = openTarget else { return }
-        open(item)
+        let plan = Self.openPlan(for: openItems)
+        if let folder = plan.folder {
+            open(folder)
+            return
+        }
+        guard !plan.files.isEmpty else { return }
+        if plan.files.count > Self.openWithoutAskingLimit {
+            let alert = NSAlert()
+            alert.messageText = "Open \(plan.files.count) files?"
+            alert.informativeText = "Each file is downloaded and opened in its app."
+            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        plan.files.forEach(openObject)
     }
 
     private func open(row: Int) {
@@ -970,7 +997,54 @@ final class BrowserViewController: NSViewController {
     }
 
     @objc func pasteItems() {
-        Task { await model.paste() }
+        let resolver = conflictResolver(move: model.clipboardIsCut)
+        Task { await model.paste(resolveConflicts: resolver) }
+    }
+
+    /// Asks once what to do when some Copy, Move or Paste destinations
+    /// already exist.
+    private func conflictResolver(move: Bool) -> CopyConflictResolver {
+        { [weak self] existing, total in
+            let alert = Self.makeConflictAlert(existing: existing, total: total, move: move)
+            let response: NSApplication.ModalResponse
+            if let window = self?.view.window {
+                response = await withCheckedContinuation { continuation in
+                    alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+                }
+            } else {
+                response = alert.runModal()
+            }
+            return Self.conflictChoice(for: response)
+        }
+    }
+
+    /// Keep Both is the default (Return); Cancel answers Escape.
+    static func makeConflictAlert(existing: [String], total: Int, move: Bool) -> NSAlert {
+        let verbs = move ? "moves" : "copies"
+        let first = existing.first.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? ""
+        let alert = NSAlert()
+        alert.messageText = existing.count == 1
+            ? "“\(first)” already exists in the destination."
+            : "\(existing.count) of \(total) items already exist in the destination."
+        let skip = existing.count == total
+            ? "Skip leaves them as they are."
+            : "Skip \(verbs) only the others."
+        alert.informativeText = "Keep Both \(verbs) with a numbered name, such as “\(S3Key.numbered(first, 2))”. "
+            + "Replace overwrites the existing \(existing.count == 1 ? "object" : "objects"). " + skip
+        alert.addButton(withTitle: "Keep Both")
+        alert.addButton(withTitle: "Replace").hasDestructiveAction = true
+        alert.addButton(withTitle: "Skip")
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    static func conflictChoice(for response: NSApplication.ModalResponse) -> CopyConflictChoice? {
+        switch response {
+        case .alertFirstButtonReturn: return .keepBoth
+        case .alertSecondButtonReturn: return .replace
+        case .alertThirdButtonReturn: return .skip
+        default: return nil
+        }
     }
 
     /// A checkbox click adds or removes one row, keeping the others selected.
@@ -1037,6 +1111,7 @@ final class BrowserViewController: NSViewController {
         alert.accessoryView = accessory
         alert.window.initialFirstResponder = bucketField
 
+        let resolver = conflictResolver(move: move)
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             let index = accountPopup.indexOfSelectedItem
@@ -1051,7 +1126,8 @@ final class BrowserViewController: NSViewController {
                     toBucket: bucket,
                     toPrefix: prefix,
                     move: move,
-                    toAccount: accounts[index]
+                    toAccount: accounts[index],
+                    resolveConflicts: resolver
                 )
             }
         }
@@ -1287,11 +1363,8 @@ extension BrowserViewController: NSMenuItemValidation {
         case #selector(undeleteSelected):
             return selected.contains { $0.isDeleted && $0.kind == .object }
         case #selector(openSelected):
-            // openSelected acts on the clicked row first; validate the same row.
-            let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-            let visible = model.visibleItems
-            guard row >= 0, row < visible.count else { return false }
-            return visible[row].kind == .folder || !visible[row].isDeleted
+            let plan = Self.openPlan(for: openItems)
+            return !plan.files.isEmpty || plan.folder != nil
         case #selector(shareSelected), #selector(renameSelected):
             // One live object only: with several rows there is no single target.
             return model.singleLiveObject != nil

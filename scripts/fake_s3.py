@@ -378,11 +378,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 f'<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult xmlns="{XMLNS}">'
                 f'<LastModified>{DATE}</LastModified><ETag>&quot;etag-restored&quot;</ETag></CopyObjectResult>',
             )
+        content_type = self.headers.get("Content-Type", "application/octet-stream")
+        if copy_source:
+            # A copy stores the source object's bytes, as S3 does. Objects are
+            # keyed without their bucket here. A missing source still succeeds
+            # (with an empty body) for tests that only check copy-source encoding.
+            source_key = copy_source.lstrip("/").partition("/")[2]
+            with LOCK:
+                source_object = OBJECTS.get(source_key)
+            if source_object is not None:
+                body = source_object["body"]
+                content_type = source_object["content_type"]
         with LOCK:
             LAST_PUT.update(key=key, size=len(body))
             OBJECTS[key] = {
                 "body": body,
-                "content_type": self.headers.get("Content-Type", "application/octet-stream"),
+                "content_type": content_type,
             }
         bump("put")
         self.send_response(200)

@@ -27,8 +27,10 @@ and optional prefix.
 5. Cancellation during transport leaves the source untouched. Cancellation or
    failure of a multipart destination upload attempts an abort against the
    destination account.
-6. Destination keys that already exist are checked and refused before any transfer
-   starts. Selected items that collapse to the same destination key are also refused.
+6. Destination keys that already exist are checked before any transfer starts, and
+   the app asks once whether to Keep Both (copy under a numbered name such as
+   `report (2).pdf`), Replace, Skip them, or Cancel. An existing folder marker is not
+   a conflict. Selected items that collapse to the same destination key are refused.
    This is a best-effort check; a concurrent writer can race between the check and
    the upload.
 7. A source and destination that resolve to the same storage location and key are
@@ -41,8 +43,8 @@ and optional prefix.
   objects require temporary disk space.
 - Copy tasks restart from the beginning after cancellation or app relaunch. They
   do not resume a partially downloaded copy.
-- Existing destination objects are rejected by a best-effort preflight check. An
-  explicit overwrite/replace policy is tracked in `docs/BACKLOG.md`.
+- Existing destination objects are found by a best-effort preflight check (one
+  HEAD per object), so a large selection takes a moment before the conflict prompt.
 - Same-account folder copies are not supported by the synchronous server-side copy
   path; use cross-account copy or copy the folder contents individually.
 - Object tags, ACLs, storage class, encryption settings, object lock settings,
