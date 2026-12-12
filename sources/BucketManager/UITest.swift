@@ -1509,6 +1509,29 @@ enum UITest {
                   "the account chosen in Copy/Move is the one used")
         }
 
+        // The Logs and Statistics account filters list every account ID, so
+        // accounts that share a name can each be filtered on their own.
+        do {
+            let first = UUID(), second = UUID(), other = UUID()
+            let filter = NSPopUpButton()
+            LogsWindowController.fillAccountFilter(filter, with: [
+                (first, "X"), (other, "Alpha"), (second, "X"), (first, "X"),
+            ])
+            let ids = filter.itemArray.map { $0.representedObject as? String }
+            check(filter.itemArray.count == 4 && filter.itemArray.first?.title == "All accounts" && ids.first == .some(nil),
+                  "account filters list All accounts plus one item per account")
+            check(filter.itemTitles.dropFirst().sorted() == ["Alpha", "X", "X (2)"],
+                  "accounts that share a name get separate, numbered filter items")
+            check(Set(ids.dropFirst().compactMap { $0 }) == Set([first, second, other].map(\.uuidString)),
+                  "each account filter item carries its own account")
+            if let secondIndex = ids.firstIndex(of: second.uuidString) {
+                filter.selectItem(at: secondIndex)
+            }
+            LogsWindowController.fillAccountFilter(filter, with: [(second, "X"), (first, "X")])
+            check(filter.selectedItem?.representedObject as? String == second.uuidString,
+                  "the chosen account filter survives a refresh")
+        }
+
         // In the file list only the checkboxes select: real clicks, a
         // double-click and the arrow keys on a row leave the selection alone.
         do {

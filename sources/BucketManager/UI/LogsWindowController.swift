@@ -284,21 +284,38 @@ final class LogsWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     private func rebuildAccountPopup() {
-        let selected = accountPopup.selectedItem?.representedObject as? String
-        var seen: [String: UUID] = [:]
-        for record in loadedLogs {
-            guard let id = record.accountID, let name = record.accountName else { continue }
-            seen[name] = id
+        // Records come newest first; reversed so an account's latest name wins.
+        let pairs = loadedLogs.reversed().compactMap { record -> (id: UUID, name: String)? in
+            guard let id = record.accountID, let name = record.accountName else { return nil }
+            return (id, name)
         }
-        accountPopup.removeAllItems()
-        accountPopup.addItem(withTitle: "All accounts")
-        for name in seen.keys.sorted() {
-            accountPopup.addItem(withTitle: name)
-            accountPopup.lastItem?.representedObject = seen[name]?.uuidString
+        Self.fillAccountFilter(accountPopup, with: pairs)
+    }
+
+    /// Fills an account filter with "All accounts" plus one item per account
+    /// ID. Accounts that share a name each get an item, numbered from the
+    /// second on, so every account can be filtered on its own. The selected
+    /// account stays selected when it is still listed.
+    static func fillAccountFilter(_ popup: NSPopUpButton, with pairs: [(id: UUID, name: String)]) {
+        let selected = popup.selectedItem?.representedObject as? String
+        var names: [UUID: String] = [:]
+        for pair in pairs { names[pair.id] = pair.name }
+        let sorted = names.sorted { ($0.value, $0.key.uuidString) < ($1.value, $1.key.uuidString) }
+        popup.removeAllItems()
+        guard let menu = popup.menu else { return }
+        menu.addItem(NSMenuItem(title: "All accounts", action: nil, keyEquivalent: ""))
+        var uses: [String: Int] = [:]
+        for (id, name) in sorted {
+            uses[name, default: 0] += 1
+            let count = uses[name] ?? 1
+            // Added to the menu directly: addItem(withTitle:) drops repeated titles.
+            let item = NSMenuItem(title: count == 1 ? name : "\(name) (\(count))", action: nil, keyEquivalent: "")
+            item.representedObject = id.uuidString
+            menu.addItem(item)
         }
         if let selected,
-           let index = accountPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selected }) {
-            accountPopup.selectItem(at: index)
+           let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selected }) {
+            popup.selectItem(at: index)
         }
     }
 
@@ -476,19 +493,7 @@ final class LogsWindowController: NSWindowController, NSTableViewDataSource, NST
 
     private func reloadStats() {
         allMetricRows = metrics.snapshot()
-        let selectedAccount = statsAccountPopup.selectedItem?.representedObject as? String
-        var names: [String: UUID] = [:]
-        for metric in allMetricRows { names[metric.accountName] = metric.accountID }
-        statsAccountPopup.removeAllItems()
-        statsAccountPopup.addItem(withTitle: "All accounts")
-        for name in names.keys.sorted() {
-            statsAccountPopup.addItem(withTitle: name)
-            statsAccountPopup.lastItem?.representedObject = names[name]?.uuidString
-        }
-        if let selectedAccount,
-           let index = statsAccountPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selectedAccount }) {
-            statsAccountPopup.selectItem(at: index)
-        }
+        Self.fillAccountFilter(statsAccountPopup, with: allMetricRows.map { ($0.accountID, $0.accountName) })
         applyStatsFilters()
     }
 
