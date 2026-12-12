@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- macOS releases are signed with a stable certificate, so updates no longer ask for the login Keychain password for each saved account. The first signed update asks one last time; click Always Allow.
+
 ## 1.1.2 — 2026-12-12
 
 - Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder.
