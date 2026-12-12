@@ -52,14 +52,34 @@ final class BrowserTableView: HoverTrackingTableView {
     /// toggle the row back off, clearing everything. The table still takes
     /// keyboard focus, as it would for any other click on a row. A
     /// Control-click is left alone so it opens the context menu.
+    ///
+    /// A double-click on a row opens it here rather than through the table's
+    /// double action, which AppKit does not send reliably for rows a click
+    /// may not select.
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
         if !event.modifierFlags.contains(.control),
-           let checkbox = Self.checkbox(in: self, at: convert(event.locationInWindow, from: nil)) {
+           let checkbox = Self.checkbox(in: self, at: point) {
             window?.makeFirstResponder(self)
             checkbox.mouseDown(with: event)
             return
         }
+        if event.clickCount == 2, event.modifierFlags.intersection([.control, .command, .shift]).isEmpty,
+           row(at: point) >= 0 {
+            window?.makeFirstResponder(self)
+            onOpenRow?(row(at: point))
+            return
+        }
         super.mouseDown(with: event)
+    }
+
+    var onOpenRow: ((Int) -> Void)?
+    var onSelectAll: (() -> Void)?
+
+    /// Edit > Select All goes through the model, like Cmd+A, because the
+    /// table's own select-all is refused with every other user selection.
+    override func selectAll(_ sender: Any?) {
+        if let onSelectAll { onSelectAll() } else { super.selectAll(sender) }
     }
 
     static func checkbox(in table: NSTableView, at point: NSPoint) -> CheckboxView? {
@@ -71,8 +91,9 @@ final class BrowserTableView: HoverTrackingTableView {
         return cell.subviews.first { $0 is CheckboxView && $0.frame.contains(local) } as? CheckboxView
     }
 
-    /// Like Finder: right-clicking a row outside the selection selects it, so
-    /// every context-menu action targets the row under the pointer.
+    /// Right-clicking a row outside the selection ticks just that row, so
+    /// every context-menu action targets the row under the pointer and the
+    /// ticks show what Delete or Download will act on.
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         Self.prepareContextSelection(self, clickedRow: row)
@@ -346,8 +367,8 @@ final class BrowserViewController: NSViewController {
         table.style = .plain
         table.dataSource = self
         table.delegate = self
-        table.target = self
-        table.doubleAction = #selector(openSelected)
+        table.onOpenRow = { [weak self] row in self?.open(row: row) }
+        table.onSelectAll = { [weak self] in self?.selectAllItems() }
         table.menu = buildContextMenu()
         table.onHoverRow = { [weak self] row in
             guard let self else { return }
@@ -529,6 +550,10 @@ final class BrowserViewController: NSViewController {
     func focusInitial() {
         view.window?.makeFirstResponder(table)
     }
+
+    #if DEBUG
+    var testTable: NSTableView { table }
+    #endif
 
     var isTableFirstResponder: Bool {
         view.window?.firstResponder === table
@@ -753,6 +778,16 @@ final class BrowserViewController: NSViewController {
 
     @objc func openSelected() {
         guard let item = openTarget else { return }
+        open(item)
+    }
+
+    private func open(row: Int) {
+        let visible = model.visibleItems
+        guard visible.indices.contains(row) else { return }
+        open(visible[row])
+    }
+
+    private func open(_ item: S3Item) {
         if item.kind == .folder {
             Task { await model.open(item) }
         } else if !item.isDeleted {
@@ -1189,6 +1224,16 @@ extension BrowserViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         DataRowView()
+    }
+
+    /// Only the row checkboxes select, with Select All and right-click.
+    /// Clicks, double-clicks, arrow keys and type-to-select on the rows leave
+    /// the selection as it is; a double-click still opens the row.
+    func tableView(
+        _ tableView: NSTableView,
+        selectionIndexesForProposedSelection proposedSelectionIndexes: IndexSet
+    ) -> IndexSet {
+        tableView.selectedRowIndexes
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

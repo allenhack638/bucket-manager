@@ -19,7 +19,7 @@ PYTHONUNBUFFERED=1 FAKE_MULTIPART_DELAY=0.25 FAKE_MULTIPART_STAGGER=1 python3 sc
 SERVER=$!
 PYTHONUNBUFFERED=1 FAKE_MULTIPART_DELAY=0.25 FAKE_MULTIPART_STAGGER=1 python3 scripts/fake_s3.py 0 >"$LOG2" 2>&1 &
 SERVER2=$!
-trap 'kill "$SERVER" "$SERVER2" 2>/dev/null || true; rm -rf "$STATE" "$LOGDIR" "$METRICS" "$TRANSFER_QUEUE" "$TEMP_REGISTRY" "$APP_LOG" "$LOG2"; defaults delete "$SETTINGS_SUITE" >/dev/null 2>&1 || true' EXIT
+trap 'kill "$SERVER" "$SERVER2" 2>/dev/null || true; rm -rf "$STATE" "$LOGDIR" "$METRICS" "$TRANSFER_QUEUE" "$TEMP_REGISTRY" "$APP_LOG" "$LOG2"; defaults delete "$SETTINGS_SUITE" >/dev/null 2>&1 || true; rm -f "$HOME/Library/Preferences/$SETTINGS_SUITE.plist"' EXIT
 
 PORT=""
 PORT2=""

@@ -127,7 +127,9 @@ enum SnapshotRunner {
 
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("s3c-logs-snapshot-\(UUID().uuidString)", isDirectory: true)
-        let suite = "BucketManagerLogsSnapshot-\(UUID().uuidString)"
+        // One fixed name, cleared before and after, so runs do not leave a
+        // settings file each.
+        let suite = "BucketManagerLogsSnapshot"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         defaults.removePersistentDomain(forName: suite)
         let store = LogStore(directoryURL: directory, defaults: defaults)

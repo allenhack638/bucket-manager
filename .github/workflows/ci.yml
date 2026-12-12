@@ -11,7 +11,9 @@ permissions:
 jobs:
   verify:
     runs-on: macos-15
-    timeout-minutes: 30
+    # Room for a build without the cache, which GitHub drops after 7 days
+    # unused: about 18 minutes of tests plus a 12-minute release build.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:

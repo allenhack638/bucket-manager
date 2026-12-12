@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { getVersion } from "@tauri-apps/api/app";
@@ -962,14 +961,6 @@ export default function App() {
     });
   };
 
-  const selectRow = (entry: ObjectEntry, event: ReactMouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) {
-      toggleSelected(entry.key);
-    } else {
-      setSelectedKeys(new Set([entry.key]));
-    }
-  };
-
   const refresh = () => {
     setRefreshTick((value) => value + 1);
     setSelectedKeys(new Set());
@@ -1470,7 +1461,8 @@ export default function App() {
                       key={`${entry.kind}:${entry.key}`}
                       role="row"
                       tabIndex={0}
-                      onClick={(event) => selectRow(entry, event)}
+                      // Only the checkbox (or Space) selects; a click on the
+                      // row leaves the selection alone, a double-click opens.
                       onDoubleClick={() => openEntry(entry)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") openEntry(entry);
@@ -1486,6 +1478,7 @@ export default function App() {
                           aria-label={`Select ${entry.name}`}
                           checked={selected}
                           onClick={(event) => event.stopPropagation()}
+                          onDoubleClick={(event) => event.stopPropagation()}
                           onChange={() => toggleSelected(entry.key)}
                         />
                       </div>

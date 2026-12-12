@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder (Mac and Windows).
+
 ## 1.1.1 — 2026-11-15
 
 - Check for Updates falls back to GitHub's releases feed when GitHub limits API requests (common on office networks and VPNs), instead of failing with "GitHub is limiting requests".

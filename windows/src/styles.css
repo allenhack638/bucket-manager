@@ -492,6 +492,8 @@ button.header-cell:hover {
   font-size: 12px;
   outline: none;
   cursor: default;
+  /* A double-click opens the row; it must not highlight its text. */
+  user-select: none;
 }
 
 .file-row:hover {
