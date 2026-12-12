@@ -602,7 +602,9 @@ enum UITest {
 
             let logDirectory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("s3c-log-test-\(UUID().uuidString)", isDirectory: true)
-            let defaultsName = "BucketManagerLoggingTests-\(UUID().uuidString)"
+            // One fixed name, cleared before and after, so runs do not leave
+            // a settings file each; scripts/test.sh deletes the file.
+            let defaultsName = "BucketManagerLoggingTests"
             let testDefaults = UserDefaults(suiteName: defaultsName) ?? .standard
             testDefaults.removePersistentDomain(forName: defaultsName)
             let logStore = LogStore(directoryURL: logDirectory, defaults: testDefaults)
@@ -1461,6 +1463,82 @@ enum UITest {
                   && dayFirstText.range(of: #"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$"#, options: .regularExpression) != nil
                   && (monthFirstText.hasSuffix("AM") || monthFirstText.hasSuffix("PM")),
               "dates switch to the format chosen in Options")
+
+        // In the file list only the checkboxes select: real clicks, a
+        // double-click and the arrow keys on a row leave the selection alone.
+        do {
+            let listModel = BrowserModel(accounts: AccountStore(inMemoryAccounts: []))
+            listModel.loadDemoData()
+            let list = BrowserViewController(model: listModel)
+            final class KeyWindow: NSWindow {
+                override var canBecomeKey: Bool { true }
+                override var isKeyWindow: Bool { true }
+            }
+            let listWindow = KeyWindow(
+                contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 500),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            listWindow.contentViewController = list
+            // Off every screen, so nothing shows; key, so clicks act as usual.
+            listWindow.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+            listWindow.orderFrontRegardless()
+            list.reload()
+            listWindow.layoutIfNeeded()
+            let listTable = list.testTable
+            listTable.layoutSubtreeIfNeeded()
+            func spin() { RunLoop.main.run(until: Date().addingTimeInterval(0.15)) }
+            func click(row: Int, column: Int, count: Int = 1) {
+                let rect = listTable.frameOfCell(atColumn: column, row: row)
+                let point = listTable.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+                let start = ProcessInfo.processInfo.systemUptime
+                for clickCount in 1...count {
+                    let now = start + Double(clickCount - 1) * 0.05
+                    let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: now, windowNumber: listWindow.windowNumber, context: nil, eventNumber: clickCount * 2, clickCount: clickCount, pressure: 1)!
+                    let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: now, windowNumber: listWindow.windowNumber, context: nil, eventNumber: clickCount * 2 + 1, clickCount: clickCount, pressure: 0)!
+                    NSApp.postEvent(up, atStart: false)
+                    listTable.mouseDown(with: down)
+                }
+                spin()
+            }
+            let objectRow = listModel.visibleItems.firstIndex { $0.kind == .object } ?? 0
+            let nameColumn = listTable.column(withIdentifier: .init("name"))
+            let checkColumn = listTable.column(withIdentifier: .init("check"))
+            check(listModel.visibleItems.count > 2 && nameColumn >= 0 && checkColumn >= 0,
+                  "the file list test has rows, a name column and a checkbox column")
+            listModel.setSelection([])
+            list.reload()
+            click(row: objectRow, column: nameColumn)
+            check(listTable.selectedRowIndexes.isEmpty && listModel.selection.isEmpty,
+                  "clicking a file name does not select it")
+            var openedRow = -1
+            let listOpen = (listTable as? BrowserTableView)?.onOpenRow
+            (listTable as? BrowserTableView)?.onOpenRow = { row in
+                openedRow = row
+                listOpen?(row)
+            }
+            click(row: objectRow, column: nameColumn, count: 2)
+            check(listOpen != nil && openedRow == objectRow, "double-clicking a file still opens it")
+            check(listTable.selectedRowIndexes.isEmpty && listModel.selection.isEmpty,
+                  "double-clicking a file does not select it")
+            click(row: objectRow, column: checkColumn)
+            check(listModel.selection == [listModel.visibleItems[objectRow].key],
+                  "clicking a row checkbox selects that row")
+            click(row: objectRow + 1, column: nameColumn)
+            check(listModel.selection == [listModel.visibleItems[objectRow].key],
+                  "clicking another row keeps the checked rows as they are")
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let arrow = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: listWindow.windowNumber, context: nil, characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125)!
+                if type == .keyDown { listTable.keyDown(with: arrow) }
+            }
+            spin()
+            check(listModel.selection == [listModel.visibleItems[objectRow].key],
+                  "the arrow keys do not move the selection")
+            click(row: objectRow, column: checkColumn)
+            check(listModel.selection.isEmpty, "clicking a ticked checkbox clears that row")
+            listTable.selectAll(nil)
+            check(listModel.selection.count == listModel.visibleItems.count, "Edit > Select All still ticks every row")
+            listWindow.orderOut(nil)
+        }
 
         // A click on a row checkbox is routed to the checkbox, not the table.
         final class CheckCells: NSObject, NSTableViewDataSource, NSTableViewDelegate {

@@ -8,6 +8,6 @@ swift build -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
 TRANSFER_QUEUE=$(mktemp /tmp/bm-ui-transfer-queue.XXXXXX)
 TEMP_REGISTRY=$(mktemp /tmp/bm-ui-temp-registry.XXXXXX)
 rm -f "$TRANSFER_QUEUE" "$TEMP_REGISTRY"
-trap 'rm -f "$TRANSFER_QUEUE" "$TEMP_REGISTRY"' EXIT
+trap 'rm -f "$TRANSFER_QUEUE" "$TEMP_REGISTRY" "$HOME/Library/Preferences/BucketManagerLoggingTests.plist"' EXIT
 S3C_TRANSFER_QUEUE_STATE="$TRANSFER_QUEUE" S3C_DOWNLOAD_TEMP_REGISTRY="$TEMP_REGISTRY" .build/debug/BucketManager --uitest
 ./scripts/run-e2e.sh
