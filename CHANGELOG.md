@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - macOS releases are signed with a stable certificate, so updates no longer ask for the login Keychain password for each saved account. The first signed update asks one last time; click Always Allow.
+- The account menu opens below its button with every account visible, instead of being pushed off the top of the screen when an account near the end is selected.
+- Accounts that share a name are listed separately in the account menu and in Copy to… / Move to…, so copies and moves go to the account you chose.
 
 ## 1.1.2 — 2026-12-12
 

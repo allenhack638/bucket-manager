@@ -1464,6 +1464,51 @@ enum UITest {
                   && (monthFirstText.hasSuffix("AM") || monthFirstText.hasSuffix("PM")),
               "dates switch to the format chosen in Options")
 
+        // The account menu opens below its button and lists every account,
+        // so choosing one near the end never pushes the list off the screen.
+        do {
+            let menuAccounts = ["Alpha", "Beta", "Gamma", "Gamma"].map {
+                Account(displayName: $0, accessKeyID: "K", kind: .compatible, endpoint: "http://127.0.0.1:9")
+            }
+            let menuModel = BrowserModel(accounts: AccountStore(inMemoryAccounts: menuAccounts, secretLoader: { _ in "secret" }))
+            menuModel.selectAccount(menuAccounts[2])
+            let sidebar = SidebarViewController(model: menuModel)
+            _ = sidebar.view
+            sidebar.reload()
+            let popup = sidebar.testAccountPopup
+            let listed = Array(popup.itemArray.dropFirst())
+            check(popup.pullsDown, "the account menu opens below its button")
+            check(popup.title == "Gamma", "the account button shows the selected account")
+            check(listed.map(\.title) == ["Alpha", "Beta", "Gamma", "Gamma"],
+                  "the account menu lists every account, including repeated names")
+            check(listed.filter { $0.state == .on }.compactMap { $0.representedObject as? String }
+                    == [menuAccounts[2].id.uuidString],
+                  "only the selected account is ticked")
+            popup.menu?.performActionForItem(at: 4)
+            check(menuModel.selectedAccount?.id == menuAccounts[3].id,
+                  "choosing an account from the menu opens that account")
+            check(popup.title == "Gamma" && popup.itemArray.dropFirst().filter { $0.state == .on }
+                    .compactMap { $0.representedObject as? String } == [menuAccounts[3].id.uuidString],
+                  "the tick moves to the chosen account")
+            popup.menu?.performActionForItem(at: 1)
+            check(menuModel.selectedAccount?.id == menuAccounts[0].id && popup.title == "Alpha",
+                  "the button title follows the chosen account")
+        }
+
+        // Copy to… / Move to… lists accounts that share a name separately, so the
+        // chosen row is the account the files go to.
+        do {
+            let twins = ["X", "X", "Y"].map { Account(displayName: $0, accessKeyID: "K", kind: .amazonS3) }
+            let destination = BrowserViewController.makeDestinationAccountPopup(accounts: twins, selectedID: twins[1].id)
+            check(destination.itemTitles == ["X", "X", "Y"],
+                  "Copy/Move lists every account, including repeated names")
+            check(destination.indexOfSelectedItem == 1,
+                  "Copy/Move starts on the current account")
+            destination.selectItem(at: 2)
+            check(twins[destination.indexOfSelectedItem].displayName == "Y",
+                  "the account chosen in Copy/Move is the one used")
+        }
+
         // In the file list only the checkboxes select: real clicks, a
         // double-click and the arrow keys on a row leave the selection alone.
         do {
