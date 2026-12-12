@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
-- Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder (Mac and Windows).
+## 1.1.2 — 2026-12-12
+
+- Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder.
+
+## Windows preview 0.2.2 — 2026-12-12
+
+- Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder.
 
 ## 1.1.1 — 2026-11-15
 
