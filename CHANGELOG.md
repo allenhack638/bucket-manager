@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 1.1.4 — 2026-12-13
+
+- Open (Enter, the toolbar and the context menu) opens every ticked file, asking first when more than 10 are ticked.
+- Copy to…, Move to… and Paste ask whether to Keep Both (a numbered name such as “report (2).pdf”), Replace or Skip when files already exist at the destination; same-account Copy to… and Move to… no longer overwrite existing files silently.
+- The Logs and Statistics account filters list accounts that share a name separately (numbered), so each one can be filtered on its own.
+
 ## 1.1.3 — 2026-12-12
 
 - macOS releases are signed with a stable certificate, so updates no longer ask for the login Keychain password for each saved account. The first signed update asks one last time; click Always Allow.
