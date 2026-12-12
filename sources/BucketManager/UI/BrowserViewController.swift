@@ -893,6 +893,21 @@ final class BrowserViewController: NSViewController {
         ("7 days", S3Service.maxShareLinkLifetime)
     ]
 
+    /// One menu item per account, in order, so the selected index is the
+    /// account's index. Items go straight into the menu because
+    /// addItems(withTitles:) drops repeated names, which shifted every later
+    /// account and could copy or move to the wrong one.
+    static func makeDestinationAccountPopup(accounts: [Account], selectedID: UUID?) -> NSPopUpButton {
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 60, width: 340, height: 24), pullsDown: false)
+        for account in accounts {
+            popup.menu?.addItem(NSMenuItem(title: account.displayName, action: nil, keyEquivalent: ""))
+        }
+        if let index = accounts.firstIndex(where: { $0.id == selectedID }) {
+            popup.selectItem(at: index)
+        }
+        return popup
+    }
+
     static func makeShareAlert(for name: String) -> (alert: NSAlert, lifetime: NSPopUpButton) {
         let alert = NSAlert()
         alert.messageText = "Copy Share Link"
@@ -1007,14 +1022,9 @@ final class BrowserViewController: NSViewController {
         alert.addButton(withTitle: "Cancel")
 
         let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 88))
-        let accountPopup = NSPopUpButton(
-            frame: NSRect(x: 0, y: 60, width: 340, height: 24), pullsDown: false
+        let accountPopup = Self.makeDestinationAccountPopup(
+            accounts: accounts, selectedID: model.selectedAccount?.id
         )
-        accountPopup.addItems(withTitles: accounts.map(\.displayName))
-        if let selected = model.selectedAccount,
-           let index = accounts.firstIndex(where: { $0.id == selected.id }) {
-            accountPopup.selectItem(at: index)
-        }
         let bucketField = NSTextField(frame: NSRect(x: 0, y: 32, width: 340, height: 24))
         bucketField.placeholderString = "Destination bucket"
         bucketField.stringValue = model.selectedBucket ?? ""

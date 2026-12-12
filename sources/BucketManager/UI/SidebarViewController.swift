@@ -73,6 +73,10 @@ final class SidebarViewController: NSViewController {
         toolbar.themeColor = Theme.Colors.sidebar
         toolbar.translatesAutoresizingMaskIntoConstraints = false
 
+        // A pull-down opens below the button. A pop-up places the selected
+        // account over the button, which pushes a long list off the top of the
+        // screen when an account near the end is selected.
+        accountPopup.pullsDown = true
         accountPopup.controlSize = .small
         accountPopup.font = Theme.Font.body
         accountPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -238,27 +242,39 @@ final class SidebarViewController: NSViewController {
         view.window?.makeFirstResponder(outline)
     }
 
+    #if DEBUG
+    var testAccountPopup: NSPopUpButton { accountPopup }
+    #endif
+
     private func updateAccountPopup() {
         let accounts = model.accounts.accounts
+        let current = model.selectedAccount.flatMap { selected in
+            accounts.first { $0.id == selected.id }
+        } ?? accounts.first
         accountPopup.removeAllItems()
+        guard let menu = accountPopup.menu else { return }
+        // A pull-down shows its first item as the button title, not in the list.
+        // Items go straight into the menu because addItem(withTitle:) drops an
+        // item whose title is already present.
+        menu.addItem(NSMenuItem(title: current?.displayName ?? "", action: nil, keyEquivalent: ""))
         for account in accounts {
-            accountPopup.addItem(withTitle: account.displayName)
-            accountPopup.lastItem?.representedObject = account.id.uuidString
+            let item = NSMenuItem(title: account.displayName, action: nil, keyEquivalent: "")
+            item.representedObject = account.id.uuidString
+            item.state = account.id == current?.id ? .on : .off
+            menu.addItem(item)
         }
         accountPopup.isEnabled = !accounts.isEmpty
-        if let id = model.selectedAccount?.id,
-           let index = accounts.firstIndex(where: { $0.id == id }) {
-            accountPopup.selectItem(at: index)
-        } else if !accounts.isEmpty {
-            accountPopup.selectItem(at: 0)
-        }
     }
 
     @objc private func accountChanged() {
-        guard let raw = accountPopup.selectedItem?.representedObject as? String,
+        guard let item = accountPopup.selectedItem,
+              let raw = item.representedObject as? String,
               let id = UUID(uuidString: raw),
               let account = model.accounts.account(id: id) else { return }
         model.selectAccount(account)
+        // The window also reloads the sidebar on this change; refreshing here
+        // keeps the tick right without relying on that.
+        updateAccountPopup()
     }
 
     // MARK: - Actions
