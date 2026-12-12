@@ -28,12 +28,58 @@ jobs:
           path: .build
           key: swift-build-macos15-swift6.2-${{ hashFiles('Package.resolved') }}
 
-      - name: Build unsigned app
+      # Every release is signed with the same self-made certificate so macOS
+      # sees each update as the same app and the Keychain keeps trusting it.
+      # An ad-hoc signature changes with every build, and each change made macOS
+      # ask for the login password once per saved secret after updating.
+      - name: Import signing certificate
+        env:
+          SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_P12" ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::MACOS_SIGNING_P12 and MACOS_SIGNING_PASSWORD secrets are required; see docs/RELEASE.md"
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          trap 'rm -f "$RUNNER_TEMP/signing.p12"' EXIT
+          echo "$SIGNING_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KEYCHAIN" \
+            -P "$SIGNING_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" \
+            $(security list-keychains -d user | tr -d '"')
+          # A self-made certificate is not trusted by the system, so codesign
+          # only accepts it by its SHA-1 fingerprint, not by name.
+          IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" \
+            | grep -Eo '[0-9A-F]{40}' | head -n 1)"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No code-signing identity found in the certificate"
+            exit 1
+          fi
+          echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build signed app
         env:
           VERSION: ${{ github.ref_name }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           VERSION="${VERSION#macos-v}" ./make-app.sh release
+          REQUIREMENT="$(codesign -d -r- "build/Bucket Manager.app" 2>&1)"
+          FINGERPRINT="$(echo "$CODESIGN_IDENTITY" | tr 'A-F' 'a-f')"
+          case "$REQUIREMENT" in
+            *"certificate leaf = H\"$FINGERPRINT\""*) ;;
+            *) echo "::error::App is not signed with the release certificate"; exit 1 ;;
+          esac
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
 
       - name: Create DMG
         run: |
@@ -53,10 +99,11 @@ jobs:
           Native macOS S3-compatible storage browser. This build targets
           **${ARCH}**. Intel Macs can build from source.
 
-          ### Unsigned build
+          ### Not notarized
 
-          This release is ad-hoc signed with Hardened Runtime but is **not
-          notarized**. macOS will block the first launch. Click **Done** on the
+          This release is signed with the project's own certificate (not issued
+          by Apple) and Hardened Runtime, but is **not notarized**. macOS will
+          block the first launch. Click **Done** on the
           warning, then open **System Settings → Privacy & Security → Security**
           and click **Open Anyway**.
 

@@ -47,8 +47,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 PLIST
 
 # Hardened Runtime is enabled for every build, including ad-hoc development
-# builds. Set CODESIGN_IDENTITY to a Developer ID Application certificate for a
-# distributable, notarizable build.
+# builds. Set CODESIGN_IDENTITY to a signing certificate (name or SHA-1
+# fingerprint) for a stable identity: GitHub releases use a self-made
+# certificate; a Developer ID Application certificate also allows notarization.
 if [ "$CODESIGN_IDENTITY" = "-" ]; then
   codesign --force --options runtime --sign - "$APP_DIR"
 else

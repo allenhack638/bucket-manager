@@ -92,13 +92,14 @@ These captures use the built-in demo account only; no real credentials or bucket
 
 ## Install
 
-### GitHub release (unsigned)
+### GitHub release (not notarized)
 
 Download the latest DMG from [Releases](https://github.com/allenhack638/bucket-manager/releases),
 drag **Bucket Manager** to Applications, and launch it. The current release DMG
 is Apple Silicon (`arm64`); Intel Macs should build from source.
 
-The release DMG is ad-hoc signed with Hardened Runtime but **not notarized**.
+The release DMG is signed with the project's own certificate (not issued by
+Apple) and Hardened Runtime, but **not notarized**.
 macOS will block the first launch.
 
 ### If macOS blocks the first launch
@@ -178,7 +179,7 @@ CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 ./make-app.sh release
 ```
 
-See [docs/RELEASE.md](docs/RELEASE.md) for signing, notarization, unsigned DMG
+See [docs/RELEASE.md](docs/RELEASE.md) for signing, notarization, local DMG
 creation, and verification.
 
 ### Windows app
@@ -440,10 +441,11 @@ headers, never the secret).
 - Diagnostic logs default off and are pruned after 14 days; audit logs are always on
   and retained for 90 days. Request counters persist across launches; session and
   all-time totals are shown in Statistics.
-- GitHub release builds are ad-hoc signed with Hardened Runtime and are not
-  notarized; macOS requires a one-time **System Settings → Privacy & Security → Open Anyway** step or quarantine removal.
+- GitHub release builds are signed with the project's own certificate and
+  Hardened Runtime but are not notarized; macOS requires a one-time **System Settings → Privacy & Security → Open Anyway** step or quarantine removal.
   Developer ID signing and notarization remain optional for trusted distribution.
-  Ad-hoc rebuilds may re-prompt for Keychain access.
+  Updates signed with the same certificate keep Keychain access; local ad-hoc
+  builds may re-prompt.
 - The app is not App Sandboxed; see [SECURITY.md](SECURITY.md) for the migration
   requirements before enabling it.
 - The window uses native macOS traffic lights at top-left; offscreen snapshot
