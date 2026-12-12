@@ -1,6 +1,10 @@
-# Bucket Manager for Windows 0.2.1
+# Bucket Manager for Windows 0.2.2
 
-## What's new in 0.2.1
+## What's new in 0.2.2
+
+- Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder.
+
+## Included from 0.2.1
 
 - Check for Updates now works even when GitHub limits requests (common on office networks and VPNs): it falls back to GitHub's releases feed.
 
@@ -35,8 +39,8 @@ Safer transfers, a security fix, account and bucket removal, a date format setti
 
 Download either:
 
-- `Bucket.Manager_0.2.1_x64-setup.exe` (NSIS)
-- `Bucket.Manager_0.2.1_x64_en-US.msi` (MSI)
+- `Bucket.Manager_0.2.2_x64-setup.exe` (NSIS)
+- `Bucket.Manager_0.2.2_x64_en-US.msi` (MSI)
 
 Run the installer and launch Bucket Manager from the Start menu.
 
