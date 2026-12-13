@@ -81,6 +81,9 @@ final class BrowserModel {
     private var pasteInFlight = false
 
     private var listingRequestID = 0
+    /// The message of the last failed listing. A later listing clears it even
+    /// when asked to keep errors, since the failure it reports is over.
+    private var listingError: String?
     private var bucketRequestID = 0
     private var sortRefreshScheduled = false
     private var detailsKey: String?
@@ -668,7 +671,8 @@ final class BrowserModel {
         account targetAccount: Account? = nil,
         bucket targetBucket: String? = nil,
         prefix targetPrefixOverride: String? = nil,
-        generation: Int? = nil
+        generation: Int? = nil,
+        keepingError: Bool = false
     ) async {
         guard let account = targetAccount ?? selectedAccount,
               let bucket = targetBucket ?? selectedBucket else {
@@ -693,8 +697,13 @@ final class BrowserModel {
         }
         let targetPrefix = targetPrefixOverride ?? prefix
         isBusy = true
-        status = useCache ? "Loading \(bucket)/\(targetPrefix)" : "Refreshing \(bucket)/\(targetPrefix)"
-        errorMessage = nil
+        // A background refresh must not wipe an error the user has not seen
+        // yet, such as a refused copy reported just before it ran.
+        let keepsError = keepingError && errorMessage != listingError
+        if !(keepsError && errorMessage != nil) {
+            status = useCache ? "Loading \(bucket)/\(targetPrefix)" : "Refreshing \(bucket)/\(targetPrefix)"
+        }
+        if !keepsError { errorMessage = nil }
         onChromeChange?()
 
         do {
@@ -734,7 +743,8 @@ final class BrowserModel {
             isTruncated = page.isTruncated
             sortItems()
             lastUpdated = Date()
-            status = deletedNote ?? "Ready"
+            listingError = nil
+            if !(keepsError && errorMessage != nil) { status = deletedNote ?? "Ready" }
             pruneSelection()
         } catch {
             guard requestID == listingRequestID,
@@ -746,6 +756,7 @@ final class BrowserModel {
                 objectKeys: [targetPrefix]
             )
             setError(error, keys: [targetPrefix])
+            listingError = errorMessage
         }
 
         guard requestID == listingRequestID else { return }
@@ -2540,7 +2551,7 @@ final class BrowserModel {
             self.transferRefreshPending = false
             guard let account = self.selectedAccount, let bucket = self.selectedBucket else { return }
             await self.service.invalidateListing(account: account.id, bucket: bucket, prefix: self.prefix)
-            await self.reload(useCache: true)
+            await self.reload(useCache: true, keepingError: true)
         }
     }
 

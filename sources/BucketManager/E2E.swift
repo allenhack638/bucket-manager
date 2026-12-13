@@ -1549,9 +1549,34 @@ enum E2E {
 
                     await model.copy(items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account)
                     let refusedSize = await size(account, secret, "conflict-dst/a.txt")
-                    check(refusedSize == 3
-                            && model.errorMessage?.lowercased().contains("destination already") == true,
+                    check(refusedSize == 3,
                           "same-account Copy to no longer overwrites an existing object silently")
+                    check(model.errorMessage?.lowercased().contains("destination already") == true,
+                          "same-account Copy to explains the existing destination")
+
+                    // A transfer that finished just before refreshes the open
+                    // folder a moment later; that refresh must keep the error.
+                    // Let a refresh still pending from earlier transfers run
+                    // first, or it absorbs the one this upload schedules.
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    _ = await waitUntil { !model.isBusy }
+                    let refreshURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("e2e-refresh-\(UUID().uuidString).txt")
+                    try? Data("refresh".utf8).write(to: refreshURL)
+                    model.upload(urls: [refreshURL])
+                    let refreshUploaded = await waitUntil(timeout: 30) {
+                        model.transfers.tasks.contains {
+                            $0.key == "conflict-src/" + refreshURL.lastPathComponent && $0.status == .completed
+                        }
+                    }
+                    await model.copy(items: [source], toBucket: "alpha", toPrefix: "conflict-dst/", move: false, toAccount: account)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    _ = await waitUntil { !model.isBusy }
+                    check(refreshUploaded
+                            && model.errorMessage?.lowercased().contains("destination already") == true
+                            && model.status == "Error",
+                          "a refresh after a finished transfer keeps a refused copy's error")
+                    try? FileManager.default.removeItem(at: refreshURL)
 
                     var asked: [String] = []
                     await model.copy(

@@ -4,6 +4,7 @@
 
 - Copy then Paste into the same folder makes a numbered copy ("name (2).ext") instead of an error.
 - Cut then Paste into the same folder leaves the files where they are, with no error.
+- Error messages (such as a refused Copy to…) no longer disappear when a just-finished transfer refreshes the folder.
 
 ## 1.1.4 — 2026-12-13
 
