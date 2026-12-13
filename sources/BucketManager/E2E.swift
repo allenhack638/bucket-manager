@@ -1453,13 +1453,22 @@ enum E2E {
                 let beforeSelfPaste = model.transfers.tasks.count
                 await model.paste()
                 check(model.transfers.tasks.count == beforeSelfPaste,
-                      "paste refuses to move an object onto itself")
-                check(model.errorMessage?.lowercased().contains("same object") == true,
-                      "self-paste is explained")
+                      "Cut then Paste into the same folder starts no transfer")
+                check(model.errorMessage == nil,
+                      "Cut then Paste into the same folder is a quiet no-op")
+                check(!model.hasClipboard,
+                      "Cut then Paste into the same folder clears the clipboard")
                 let selfPasteSource = try? await service.objectDetails(
                     account: account, secret: secret, bucket: "alpha", key: crossSourceKey
                 )
-                check(selfPasteSource != nil, "self-paste leaves the source object")
+                check(selfPasteSource?.contentLength == Int64(crossData.count),
+                      "Cut then Paste into the same folder leaves the source object")
+                let selfPasteStray = try? await service.objectDetails(
+                    account: account, secret: secret, bucket: "alpha",
+                    key: S3Key.numbered(crossSourceKey, 2)
+                )
+                check(selfPasteStray == nil,
+                      "Cut then Paste into the same folder makes no numbered copy")
 
                 model.openLocation(accountID: account.id, bucket: "alpha", prefix: "cross-account/")
                 _ = await waitUntil { !model.isBusy }
@@ -1659,6 +1668,78 @@ enum E2E {
                     let cutKept = await size(account, secret, "conflict-cut/a.txt")
                     check(cutMoved == 5 && cutKept == 5 && model.hasClipboard,
                           "Paste after Cut moves the others and keeps skipped items on the clipboard")
+
+                    // Copy then Paste into the folder the object came from
+                    // makes a numbered duplicate without asking.
+                    func body(_ key: String) async -> String? {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("e2e-selfdupe-\(UUID().uuidString).txt")
+                        defer { try? FileManager.default.removeItem(at: url) }
+                        guard (try? await service.download(
+                            account: account, secret: secret, bucket: "alpha", key: key,
+                            to: url, progress: { _ in }
+                        )) != nil else { return nil }
+                        return try? String(contentsOf: url, encoding: .utf8)
+                    }
+                    await put(account, secret, "selfdupe/a.txt", "dup-src")
+                    await put(account, secret, "selfdupe/a (2).txt", "xx")
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "selfdupe/")
+                    _ = await waitUntil { !model.isBusy }
+                    model.setSelection(Set(["selfdupe/a.txt"]))
+                    model.copySelectionToClipboard(cut: false)
+                    var selfAsked: [[String]] = []
+                    await model.paste(resolveConflicts: { existing, _ in selfAsked.append(existing); return .replace })
+                    let dupeBody = await body(S3Key.numbered("selfdupe/a.txt", 3))
+                    let dupeTaken = await body("selfdupe/a (2).txt")
+                    let dupeSource = await body("selfdupe/a.txt")
+                    check(dupeBody == "dup-src" && dupeTaken == "xx" && dupeSource == "dup-src",
+                          "Copy then Paste into the same folder duplicates under the first free number")
+                    check(selfAsked.isEmpty && model.errorMessage == nil,
+                          "a same-folder duplicate neither asks about conflicts nor errors")
+                    check(model.hasClipboard, "Copy then Paste keeps the clipboard")
+                    await model.paste(resolveConflicts: { existing, _ in selfAsked.append(existing); return .replace })
+                    let secondDupe = await body("selfdupe/a (4).txt")
+                    check(secondDupe == "dup-src" && selfAsked.isEmpty,
+                          "pasting the same copy again takes the next free number")
+
+                    // Several objects pasted back into their own folder each
+                    // get a duplicate, still without a prompt.
+                    await put(account, secret, "selfdupe2/x.txt", "x-body")
+                    await put(account, secret, "selfdupe2/noext", "n-body")
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "selfdupe2/")
+                    _ = await waitUntil { !model.isBusy }
+                    model.setSelection(Set(["selfdupe2/x.txt", "selfdupe2/noext"]))
+                    model.copySelectionToClipboard(cut: false)
+                    await model.paste(resolveConflicts: { existing, _ in selfAsked.append(existing); return .skip })
+                    let multiX = await body("selfdupe2/x (2).txt")
+                    let multiN = await body(S3Key.numbered("selfdupe2/noext", 2))
+                    check(multiX == "x-body" && multiN == "n-body" && selfAsked.isEmpty,
+                          "pasting several objects into their own folder duplicates each without asking")
+
+                    // Cut then Paste into the same folder with several objects
+                    // leaves everything as it was and empties the clipboard.
+                    model.setSelection(Set(["selfdupe2/x.txt", "selfdupe2/noext"]))
+                    model.copySelectionToClipboard(cut: true)
+                    let beforeCutSelf = model.transfers.tasks.count
+                    await model.paste(resolveConflicts: { existing, _ in selfAsked.append(existing); return .replace })
+                    let cutSelfX = await body("selfdupe2/x.txt")
+                    let cutSelfN = await body("selfdupe2/noext")
+                    let cutSelfStray = await size(account, secret, "selfdupe2/x (3).txt")
+                    check(cutSelfX == "x-body" && cutSelfN == "n-body" && cutSelfStray == nil
+                            && selfAsked.isEmpty && model.errorMessage == nil
+                            && model.transfers.tasks.count == beforeCutSelf && !model.hasClipboard,
+                          "Cut then Paste of several objects into their own folder is a no-op")
+
+                    // Paste into another folder still asks about real conflicts.
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "selfdupe/")
+                    _ = await waitUntil { !model.isBusy }
+                    model.setSelection(Set(["selfdupe/a.txt"]))
+                    model.copySelectionToClipboard(cut: false)
+                    model.openLocation(accountID: account.id, bucket: "alpha", prefix: "conflict-dst/")
+                    _ = await waitUntil { !model.isBusy }
+                    await model.paste(resolveConflicts: { existing, _ in selfAsked.append(existing); return .skip })
+                    check(selfAsked == [["conflict-dst/a.txt"]],
+                          "Paste into a different folder still asks about an existing name")
                 }
 
                 let duplicateA = "dupe-a/same.txt"
