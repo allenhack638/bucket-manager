@@ -1710,29 +1710,43 @@ final class BrowserModel {
             var resolved: [String?] = []
             for key in planned {
                 guard existing.contains(key) else { resolved.append(key); continue }
-                var counter = 2
-                var candidate = S3Key.numbered(key, counter)
-                while true {
-                    if !taken.contains(candidate) {
-                        let found = try await existingDestinations(
-                            [(candidate, deniedMeansMissing.contains(key))],
-                            account: account, secret: secret, bucket: bucket
-                        )
-                        if found.isEmpty { break }
-                    }
-                    counter += 1
-                    guard counter <= 1_000 else {
-                        throw NSError(domain: "BucketManager", code: 9, userInfo: [
-                            NSLocalizedDescriptionKey: "No free numbered name for \(key)."
-                        ])
-                    }
-                    candidate = S3Key.numbered(key, counter)
-                }
-                taken.insert(candidate)
-                resolved.append(candidate)
+                resolved.append(try await firstFreeNumberedKey(
+                    for: key, taken: &taken, deniedMeansMissing: deniedMeansMissing.contains(key),
+                    account: account, secret: secret, bucket: bucket
+                ))
             }
             return resolved
         }
+    }
+
+    /// The first "name (n)" form of `key`, from n = 2, that is neither in
+    /// `taken` nor already in the bucket. The result is added to `taken`.
+    private func firstFreeNumberedKey(
+        for key: String,
+        taken: inout Set<String>,
+        deniedMeansMissing: Bool,
+        account: Account, secret: String, bucket: String
+    ) async throws -> String {
+        var counter = 2
+        var candidate = S3Key.numbered(key, counter)
+        while true {
+            if !taken.contains(candidate) {
+                let found = try await existingDestinations(
+                    [(candidate, deniedMeansMissing)],
+                    account: account, secret: secret, bucket: bucket
+                )
+                if found.isEmpty { break }
+            }
+            counter += 1
+            guard counter <= 1_000 else {
+                throw NSError(domain: "BucketManager", code: 9, userInfo: [
+                    NSLocalizedDescriptionKey: "No free numbered name for \(key)."
+                ])
+            }
+            candidate = S3Key.numbered(key, counter)
+        }
+        taken.insert(candidate)
+        return candidate
     }
 
     /// True when HEAD finds the key; false only on a definite 404. Any other
@@ -1804,6 +1818,7 @@ final class BrowserModel {
         let entries = clipboard
         let isCut = clipboardIsCut
         var destinationKeys = Set<String>()
+        var inPlace: [Bool] = []
         for entry in entries {
             guard let sourceAccount = accounts.account(id: entry.accountID),
                   (try? accounts.secret(for: sourceAccount)) != nil else {
@@ -1818,47 +1833,75 @@ final class BrowserModel {
                 ]))
                 return
             }
-            if storageIdentity(sourceAccount) == storageIdentity(account),
-               entry.bucket == bucket,
-               entry.key == destination {
-                setError(NSError(domain: "BucketManager", code: 7, userInfo: [
-                    NSLocalizedDescriptionKey: "The source and destination resolve to the same object."
-                ]))
-                return
-            }
+            inPlace.append(
+                storageIdentity(sourceAccount) == storageIdentity(account)
+                    && entry.bucket == bucket
+                    && entry.key == destination
+            )
         }
         let planned = entries.map { targetPrefix + String($0.key.split(separator: "/").last ?? "object") }
+        // A cut pasted back where it came from is already where it belongs.
+        if isCut, !inPlace.contains(false) {
+            if clipboard == entries { clipboard = [] }
+            status = "Already in this folder"
+            onChromeChange?()
+            return
+        }
         let destinationFor: [String?]
         status = "Checking destination…"
         onChromeChange?()
         do {
-            let deniedMeansMissing = zip(entries, planned).filter { $0.0.accountID == account.id }.map(\.1)
+            let deniedMeansMissing = Set(zip(entries, planned).filter { $0.0.accountID == account.id }.map(\.1))
+            let others = zip(planned, inPlace).filter { !$0.1 }.map(\.0)
             let existing = try await existingDestinations(
-                planned.map { ($0, deniedMeansMissing.contains($0)) },
+                others.map { ($0, deniedMeansMissing.contains($0)) },
                 account: account, secret: secret, bucket: bucket
             )
-            guard let resolved = try await resolveConflicts(
-                planned: planned, existing: existing, resolver: resolver,
-                deniedMeansMissing: Set(deniedMeansMissing),
+            guard let resolvedOthers = try await resolveConflicts(
+                planned: others, existing: existing, resolver: resolver,
+                deniedMeansMissing: deniedMeansMissing,
                 account: account, secret: secret, bucket: bucket
             ) else {
                 status = "Ready"
                 onChromeChange?()
                 return
             }
+            // Copies pasted onto themselves become numbered duplicates
+            // without asking; cut ones need no work at all.
+            var taken = Set(planned).union(resolvedOthers.compactMap { $0 })
+            var resolved: [String?] = []
+            var nextOther = 0
+            for (key, isInPlace) in zip(planned, inPlace) {
+                if !isInPlace {
+                    resolved.append(resolvedOthers[nextOther])
+                    nextOther += 1
+                } else if isCut {
+                    resolved.append(nil)
+                } else {
+                    resolved.append(try await firstFreeNumberedKey(
+                        for: key, taken: &taken, deniedMeansMissing: deniedMeansMissing.contains(key),
+                        account: account, secret: secret, bucket: bucket
+                    ))
+                }
+            }
             destinationFor = resolved
         } catch {
             setError(error, keys: planned)
             return
         }
-        let skipped = destinationFor.filter { $0 == nil }.count
-        guard skipped < entries.count else {
+        let alreadyInPlace = isCut ? inPlace.filter { $0 }.count : 0
+        let skipped = destinationFor.filter { $0 == nil }.count - alreadyInPlace
+        let copies = entries.count - skipped - alreadyInPlace
+        // Skipped items were not moved, so they stay cut for another paste.
+        let stillCut = entries.indices.filter { destinationFor[$0] == nil && !inPlace[$0] }.map { entries[$0] }
+        guard copies > 0 else {
+            if isCut, clipboard == entries { clipboard = stillCut }
             status = "Skipped \(skipped) existing object\(skipped == 1 ? "" : "s")"
             onChromeChange?()
             return
         }
         isBusy = true
-        status = "Pasting \(entries.count - skipped) object(s)…"
+        status = "Pasting \(copies) object(s)…"
         onChromeChange?()
         var queued = 0
         do {
@@ -1899,7 +1942,7 @@ final class BrowserModel {
             appendLog(
                 queued > 0
                     ? "Queued \(queued) cross-account paste(s) into \(bucket)/\(targetPrefix)"
-                    : "Pasted \(entries.count - skipped) object(s) into \(bucket)/\(targetPrefix)"
+                    : "Pasted \(copies) object(s) into \(bucket)/\(targetPrefix)"
             )
             auditOperation(
                 event: isCut ? "clipboard.moved" : "clipboard.copied",
@@ -1908,15 +1951,15 @@ final class BrowserModel {
                 bucket: bucket,
                 key: targetPrefix,
                 metadata: [
-                    "count": String(entries.count - skipped),
+                    "count": String(copies),
                     "skipped": String(skipped),
+                    "alreadyInPlace": String(alreadyInPlace),
                     "queuedCrossAccount": String(queued)
                 ]
             )
             let pastedEntries = entries
-            // Skipped items were not moved, so they stay cut for another paste.
             if isCut, clipboard == entries {
-                clipboard = zip(entries, destinationFor).filter { $0.1 == nil }.map(\.0)
+                clipboard = stillCut
             }
             status = queued > 0 ? "Queued \(queued) cross-account transfer\(queued == 1 ? "" : "s")" : "Ready"
             if skipped > 0 {

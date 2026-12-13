@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Copy then Paste into the same folder makes a numbered copy ("name (2).ext") instead of an error.
+- Cut then Paste into the same folder leaves the files where they are, with no error.
+
 ## 1.1.4 — 2026-12-13
 
 - Open (Enter, the toolbar and the context menu) opens every ticked file, asking first when more than 10 are ticked.
