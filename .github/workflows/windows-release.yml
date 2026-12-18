@@ -21,6 +21,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          # Without this the runner reuses its cached 22.x, which can lag
+          # behind Node security releases.
+          check-latest: true
           cache: npm
           cache-dependency-path: windows/package-lock.json
 
