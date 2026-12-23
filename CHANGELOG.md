@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## Windows preview 0.2.3 — 2026-12-24
+
+- Clicking Cancel when asked to delete files, remove an account or clear statistics now cancels; before, the action went ahead anyway. A quick double-click no longer asks twice.
+- Closing the filter shows every file again, and a copy or move of a file that grew after it was queued now uses the right upload method (no more failures above 5 GB).
+- Cancelled or paused transfers no longer flash back to "running", retrying a failed large copy cleans up its old partial upload, and statistics show the size actually copied.
+
 ## 1.1.5 — 2026-12-13
 
 - Copy then Paste into the same folder makes a numbered copy ("name (2).ext") instead of an error.
