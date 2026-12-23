@@ -6,8 +6,6 @@ on:
       - "windows/**"
       - "scripts/fake_s3.py"
       - ".github/workflows/windows-e2e.yml"
-  push:
-    branches: [test/windows-ui-e2e]
   workflow_dispatch:
 
 permissions:
