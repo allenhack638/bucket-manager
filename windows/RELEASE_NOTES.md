@@ -1,6 +1,12 @@
-# Bucket Manager for Windows 0.2.2
+# Bucket Manager for Windows 0.2.3
 
-## What's new in 0.2.2
+## What's new in 0.2.3
+
+- Clicking Cancel when asked to delete files, remove an account or clear statistics now cancels; before, the action went ahead anyway. A quick double-click no longer asks twice.
+- Closing the filter shows every file again, and a copy or move of a file that grew after it was queued now uses the right upload method (no more failures above 5 GB).
+- Cancelled or paused transfers no longer flash back to "running", retrying a failed large copy cleans up its old partial upload, and statistics show the size actually copied.
+
+## Included from 0.2.2
 
 - Clicking or double-clicking a file no longer selects it; only the checkbox selects. A double-click opens the file or folder.
 
