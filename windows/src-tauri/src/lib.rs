@@ -1188,6 +1188,8 @@ pub fn run() {
         })
         .setup(move |app| {
             startup_log("setup");
+            // After the single-instance check: only the instance that stays records it.
+            test_mode::record_pid();
 
             let state = app.state::<AppState>();
             state.transfers.remove_stale_temps();

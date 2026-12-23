@@ -49,6 +49,15 @@ pub fn keyring_service(base: &str) -> String {
     }
 }
 
+/// Writes this process's id to `<profile>/app.pid`, so the lab can stop
+/// exactly its own instance and never a real one.
+pub fn record_pid() {
+    if let Some(profile) = profile() {
+        let _ = std::fs::create_dir_all(&profile);
+        let _ = std::fs::write(profile.join("app.pid"), std::process::id().to_string());
+    }
+}
+
 /// wry's own default, which any override must keep.
 const WRY_DEFAULT_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 

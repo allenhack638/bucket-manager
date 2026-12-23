@@ -29,9 +29,79 @@ let fakeServer;
 let tauriDriver;
 let driverExpectedExit = false;
 
-function killApp() {
-  if (windows) {
-    spawnSync("taskkill", ["/F", "/T", "/IM", path.basename(APP)], { stdio: "ignore" });
+const PID_FILE = path.join(PROFILE, "app.pid");
+// Keyring entries the app makes in test mode carry this in their target name.
+const CREDENTIAL_MARK = `.e2e-test.${path.basename(PROFILE)}`;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** PIDs of every running copy of the app's executable. */
+function runningPids() {
+  if (!windows) return [];
+  const { stdout } = spawnSync("tasklist", ["/FI", `IMAGENAME eq ${path.basename(APP)}`, "/FO", "CSV", "/NH"], {
+    encoding: "utf8",
+  });
+  return (stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.split('","')[1])
+    .filter(Boolean)
+    .map(Number);
+}
+
+/**
+ * Stops the instance this lab started (its PID is in the test profile) and
+ * waits for it to go. Never touches any other copy of the app.
+ */
+async function stopTestApp() {
+  if (!fs.existsSync(PID_FILE)) return;
+  const pid = Number(fs.readFileSync(PID_FILE, "utf8").trim());
+  fs.rmSync(PID_FILE, { force: true });
+  if (!pid || !runningPids().includes(pid)) return;
+  spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore" });
+  for (let i = 0; i < 40 && runningPids().includes(pid); i += 1) await sleep(250);
+}
+
+/**
+ * The app allows one instance, so a copy the user already has open would
+ * take over the lab's launch. Refuse rather than close it.
+ */
+async function refuseOtherInstances() {
+  let others = runningPids();
+  for (let i = 0; i < 40 && others.length; i += 1) {
+    await sleep(250); // an instance the lab just stopped may still be exiting
+    others = runningPids();
+  }
+  if (others.length) {
+    throw new Error(
+      `Bucket Manager is already running (PID ${others.join(", ")}). Quit it before running the UI lab: ` +
+        "the app allows only one instance, so the lab's copy would hand over to it. The lab never closes an app it did not start.",
+    );
+  }
+}
+
+/** Removes the lab's own entries from Windows Credential Manager. */
+function removeLabCredentials(when) {
+  if (!windows) return;
+  const labTargets = () =>
+    [...(spawnSync("cmdkey", ["/list"], { encoding: "utf8" }).stdout ?? "").matchAll(/Target:\s*(.+)$/gm)]
+      .map((match) => match[1].trim())
+      .filter((target) => target.includes(CREDENTIAL_MARK));
+  const found = labTargets();
+  for (const target of found) {
+    spawnSync("cmdkey", [`/delete:${target.replace(/^LegacyGeneric:target=/, "")}`], { stdio: "ignore" });
+  }
+  const left = labTargets();
+  fs.appendFileSync(
+    path.join(ARTIFACTS, "credentials.log"),
+    `${when}: found ${found.length} lab credential(s), ${left.length} left\n${found.join("\n")}\n`,
+  );
+  if (left.length) console.warn(`Could not remove lab credentials: ${left.join(", ")}`);
+}
+
+/** Dialog answers queued for the app must never outlive the test that queued them. */
+function clearQueuedDialogs() {
+  for (const name of ["confirm.txt", "open.txt"]) {
+    fs.rmSync(path.join(PROFILE, "dialog", name), { force: true });
   }
 }
 
@@ -82,8 +152,12 @@ export const config = {
 
   onPrepare: async () => {
     if (!fs.existsSync(APP)) throw new Error(`App binary not found: ${APP}`);
+    ensureDir(ARTIFACTS);
+    await stopTestApp(); // left over from an interrupted run
+    await refuseOtherInstances();
+    removeLabCredentials("before the run");
     fs.rmSync(path.join(ARTIFACTS, "profile"), { recursive: true, force: true });
-    for (const directory of [ARTIFACTS, SCREENSHOTS, WORK, path.join(PROFILE, "config", "BucketManager")]) {
+    for (const directory of [SCREENSHOTS, WORK, path.join(PROFILE, "config", "BucketManager")]) {
       ensureDir(directory);
     }
     // No once-a-day update check (it would open a native dialog mid-test).
@@ -121,12 +195,16 @@ export const config = {
     process.env.NO_PROXY = "127.0.0.1,localhost";
   },
 
-  onComplete: () => {
+  // Runs after every spec, whether they passed or not.
+  onComplete: async () => {
     fakeServer?.kill();
+    await stopTestApp();
+    removeLabCredentials("after the run");
   },
 
   beforeSession: async (_config, _capabilities, specs) => {
-    killApp();
+    await stopTestApp();
+    await refuseOtherInstances();
     const name = path.basename(specs[0] ?? "session").replace(/\W+/g, "-");
     const log = fs.openSync(path.join(ARTIFACTS, `tauri-driver-${name}.log`), "a");
     const native = nativeDriver(name);
@@ -144,6 +222,7 @@ export const config = {
   },
 
   afterTest: async (test, _context, { passed }) => {
+    clearQueuedDialogs();
     if (passed) return;
     const name = `${test.parent} ${test.title}`.replace(/[^\w-]+/g, "_").slice(0, 120);
     try {
@@ -153,10 +232,10 @@ export const config = {
     }
   },
 
-  afterSession: () => {
+  afterSession: async () => {
     driverExpectedExit = true;
     tauriDriver?.kill();
-    killApp();
+    await stopTestApp();
   },
 };
 
