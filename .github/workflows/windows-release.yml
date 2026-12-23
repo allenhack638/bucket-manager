@@ -55,8 +55,10 @@ jobs:
           $files = Get-ChildItem "src-tauri/target/release/bundle" -Recurse -File |
             Where-Object { $_.Extension -in ".exe", ".msi" }
           if (-not $files) { throw "No Windows installers were produced." }
+          # GitHub publishes assets with spaces replaced by dots, so list the
+          # published names and `sha256sum -c` works on the downloads.
           $lines = $files | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), ($_.Name -replace ' ', '.')
           }
           Set-Content "src-tauri/target/release/bundle/SHA256SUMS.txt" $lines
 
