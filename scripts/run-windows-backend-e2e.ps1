@@ -20,6 +20,8 @@ $servers = foreach ($n in 1, 2) {
         -RedirectStandardOutput (Join-Path $logDir "server-$n.log") `
         -RedirectStandardError (Join-Path $logDir "server-$n.err")
 }
+# Hold the handles so ExitCode is still readable after a server exits.
+foreach ($server in $servers) { $null = $server.Handle }
 
 function Get-Port([int] $n) {
     $match = Get-Content (Join-Path $logDir "server-$n.log") -ErrorAction SilentlyContinue |
@@ -61,6 +63,12 @@ try {
         Tee-Object -FilePath $testLog
     $status = $LASTEXITCODE
     $elapsed = [int]((Get-Date) - $started).TotalSeconds
+    foreach ($server in $servers) {
+        if ($server.HasExited) {
+            Write-Host "Fake S3 server (pid $($server.Id)) stopped during the tests, exit status $($server.ExitCode)."
+            $status = 1
+        }
+    }
 
     Write-Host ''
     Write-Host '=== Windows backend E2E summary ==='

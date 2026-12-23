@@ -27,6 +27,7 @@ LIST_TIMES = []
 ACTIVE_LIST = 0
 MAX_ACTIVE_LIST = 0
 MULTIPART = {}
+# Stored objects, keyed by (bucket, key).
 OBJECTS = {}
 HISTORY = {"gone_restored": False}
 FAILED_PARTS = set()
@@ -198,8 +199,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 }
             return xml_response(self, '{"seeded": true}', content_type="application/json")
         if bucket == "__objects":
+            # Sizes by key; ?bucket=NAME limits them to one bucket.
+            only = query.get("bucket", [None])[0]
             with LOCK:
-                body = json.dumps({k: len(v["body"]) for k, v in OBJECTS.items()})
+                body = json.dumps({
+                    k: len(v["body"]) for (b, k), v in OBJECTS.items() if only is None or b == only
+                })
             return xml_response(self, body, content_type="application/json")
         if bucket == "__reset":
             with LOCK:
@@ -256,7 +261,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             bump("denied")
             return error_response(self, "AccessDenied", "Access Denied")
         with LOCK:
-            stored = OBJECTS.get(key)
+            stored = OBJECTS.get((bucket, key))
         if stored:
             if key.startswith("slowcopy/") or GET_DELAY:
                 time.sleep(GET_DELAY or 0.5)
@@ -322,7 +327,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if refuse(self, bucket):
             return
         with LOCK:
-            stored = OBJECTS.get(key)
+            stored = OBJECTS.get((bucket, key))
         if stored:
             bump("head")
             content_length = len(stored["body"])
@@ -418,18 +423,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         content_type = self.headers.get("Content-Type", "application/octet-stream")
         if copy_source:
-            # A copy stores the source object's bytes, as S3 does. Objects are
-            # keyed without their bucket here. A missing source still succeeds
-            # (with an empty body) for tests that only check copy-source encoding.
-            source_key = copy_source.lstrip("/").partition("/")[2]
+            # A copy stores the source object's bytes, as S3 does. A missing
+            # source still succeeds (with an empty body) for tests that only
+            # check copy-source encoding.
+            source_bucket, _, source_key = copy_source.lstrip("/").partition("/")
             with LOCK:
-                source_object = OBJECTS.get(source_key)
+                source_object = OBJECTS.get((source_bucket, source_key))
             if source_object is not None:
                 body = source_object["body"]
                 content_type = source_object["content_type"]
         with LOCK:
             LAST_PUT.update(key=key, size=len(body))
-            OBJECTS[key] = {
+            OBJECTS[(bucket, key)] = {
                 "body": body,
                 "content_type": content_type,
             }
@@ -486,7 +491,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (ET.ParseError, KeyError, TypeError, ValueError):
                 return error_response(self, "InvalidPart", "Missing or invalid parts", 400)
             with LOCK:
-                OBJECTS[upload["key"]] = {
+                OBJECTS[(upload["bucket"], upload["key"])] = {
                     "body": payload,
                     "content_type": upload["content_type"],
                 }
@@ -527,7 +532,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         with LOCK:
             LAST_DELETE.update(key=key)
-            OBJECTS.pop(key, None)
+            OBJECTS.pop((bucket, key), None)
         bump("delete")
         self.send_response(204)
         self.send_header("Content-Length", "0")
@@ -588,13 +593,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if bucket == "alpha":
             with LOCK:
-                dynamic = [
+                stored = [
                     (stored_key, len(value["body"]))
-                    for stored_key, value in OBJECTS.items()
-                    if stored_key.startswith(prefix)
-                    and (recursive or "/" not in stored_key[len(prefix):])
+                    for (stored_bucket, stored_key), value in OBJECTS.items()
+                    if stored_bucket == bucket and stored_key.startswith(prefix)
                 ]
-            rows = rows + dynamic
+            for stored_key, size in stored:
+                rest = stored_key[len(prefix):]
+                if recursive or "/" not in rest:
+                    rows.append((stored_key, size))
+                else:
+                    # As S3 does, a delimited listing rolls deeper keys up
+                    # into their folder.
+                    folder = prefix + rest.split("/", 1)[0] + "/"
+                    if folder not in prefixes:
+                        prefixes.append(folder)
 
         next_token = None
         if bucket == "alpha" and recursive and prefix == "paged/":

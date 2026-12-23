@@ -86,9 +86,14 @@ async fn fake_json(endpoint: &str, path: &str) -> HashMap<String, u64> {
     serde_json::from_str(&fake_get(endpoint, path).await).unwrap()
 }
 
-/// Object sizes stored on a fake server (keyed without their bucket).
+/// Object sizes stored in the "alpha" bucket of a fake server.
 async fn objects(endpoint: &str) -> HashMap<String, u64> {
-    fake_json(endpoint, "__objects").await
+    objects_in(endpoint, "alpha").await
+}
+
+/// Object sizes stored in one bucket of a fake server.
+async fn objects_in(endpoint: &str, bucket: &str) -> HashMap<String, u64> {
+    fake_json(endpoint, &format!("__objects?bucket={bucket}")).await
 }
 
 /// Request counters on a fake server since the test started.
@@ -347,6 +352,13 @@ impl Harness {
         .await
     }
 
+    /// Statuses the task reported after it first reported `status`.
+    fn statuses_after(&self, id: &str, status: &str) -> Vec<String> {
+        let statuses: Vec<_> = self.events_for(id).into_iter().map(|task| task.status).collect();
+        let first = statuses.iter().position(|seen| seen == status).expect("status was reported");
+        statuses[first..].to_vec()
+    }
+
     fn events_for(&self, id: &str) -> Vec<TransferTask> {
         self.events
             .lock()
@@ -493,6 +505,9 @@ async fn listing_with_prefixes_and_folder_markers() {
         "the marker is hidden and names sort case-insensitively"
     );
     assert_eq!(page.entries[1].size, Some(2));
+    let parent = list("e2e-list").await.unwrap();
+    assert_eq!(names(&parent), [pair("folder", "new")], "the parent lists it as a folder");
+    assert_eq!(parent.entries[0].key, "e2e-list/new/");
 
     assert_eq!(
         crate::list_objects(h.state(), PRIMARY.into(), " ".into(), "".into(), None)
@@ -675,6 +690,11 @@ async fn cancelled_multipart_upload_aborts_its_parts() {
     assert_eq!(stat(&h.primary, "completeMultipart").await, 0);
     assert!(stat(&h.primary, "uploadPart").await < 3, "remaining parts are not sent");
     assert!(!objects(&h.primary).await.contains_key("large-cancel/e2e.bin"));
+    assert!(
+        h.statuses_after(&task.id, "cancelled").iter().all(|status| status == "cancelled"),
+        "the part in flight does not flip the task back to running: {:?}",
+        h.statuses_after(&task.id, "cancelled")
+    );
 }
 
 #[tokio::test]
@@ -700,6 +720,11 @@ async fn paused_multipart_upload_resumes_from_the_start() {
     assert_eq!(paused.error, None, "a pause is not an error");
     assert_eq!(paused.upload_id, None, "parts are not kept while paused");
     assert_eq!(stat(&h.primary, "abortMultipart").await, 1);
+    let while_paused = h.statuses_after(&task.id, "paused");
+    assert!(
+        while_paused.iter().all(|status| status == "paused"),
+        "the part in flight does not flip the task back to running: {while_paused:?}"
+    );
 
     crate::resume_transfer(h.handle(), h.state(), task.id.clone()).await.unwrap();
     let task = h.finished(&task.id).await;
@@ -781,7 +806,7 @@ async fn deletes_objects_and_folders() {
     let page = crate::list_objects(h.state(), PRIMARY.into(), "alpha".into(), "e2e-del/".into(), None)
         .await
         .unwrap();
-    assert_eq!(names(&page), [pair("object", "f.txt")]);
+    assert_eq!(names(&page), [pair("folder", "f2"), pair("folder", "m"), pair("object", "f.txt")]);
 }
 
 // MARK: Copy and move
@@ -820,6 +845,11 @@ async fn copy_and_move_within_one_account() {
         .await;
     assert_eq!(done[0].status, "completed", "{:?}", done[0].error);
     assert_eq!(h.read(PRIMARY, "beta", "e2e-cp-beta/src.txt").await, body);
+    assert_eq!(objects_in(&h.primary, "beta").await.get("e2e-cp-beta/src.txt"), Some(&3000));
+    assert!(
+        !objects(&h.primary).await.contains_key("e2e-cp-beta/src.txt"),
+        "written to the destination bucket, not the source one"
+    );
 
     // A move deletes the source once the destination is verified.
     let done = h
@@ -948,6 +978,53 @@ async fn copy_uses_the_current_object_size_for_multipart() {
         "an object over the threshold is uploaded in parts"
     );
     assert_eq!(objects(&h.secondary).await.get("inbox/large.bin"), Some(&(LARGE as u64)));
+    let copied = crate::get_statistics(h.state())
+        .into_iter()
+        .find(|row| row.account_id == PRIMARY && row.operation == "CopyObject")
+        .unwrap();
+    assert_eq!(copied.bytes, LARGE as u64, "statistics count the bytes actually copied");
+}
+
+/// A copy retried after its multipart upload could not be aborted, now small
+/// enough for a single PUT, still cleans up the recorded upload.
+#[tokio::test]
+#[ignore = "needs fake S3; run scripts/run-windows-backend-e2e.sh"]
+async fn small_copy_retry_aborts_a_recorded_multipart_upload() {
+    let h = harness("stale-upload").await;
+    h.put(PRIMARY, "alpha", "e2e-shrunk/file.bin", &pattern(2048, 3)).await;
+    let done = h
+        .transfer_all(
+            (PRIMARY, "alpha", "e2e-shrunk/"),
+            (SECONDARY, "alpha", "inbox/"),
+            vec![object_item("e2e-shrunk/file.bin", 2048)],
+            false,
+        )
+        .await;
+    assert_eq!(done[0].status, "completed", "{:?}", done[0].error);
+
+    // Record an upload as a failed earlier run whose abort failed would.
+    let (account, secret) = h.credentials(SECONDARY);
+    let created = s3::client_for_bucket(&account, &secret, "alpha")
+        .await
+        .create_multipart_upload()
+        .bucket("alpha")
+        .key("inbox/file.bin")
+        .send()
+        .await
+        .expect("multipart upload starts");
+    let upload_id = created.upload_id().unwrap().to_string();
+    h.state().transfers.update(&h.handle(), &done[0].id, |task| {
+        task.status = "failed".into();
+        task.upload_id = Some(upload_id.clone());
+    });
+
+    crate::retry_transfer(h.handle(), h.state(), done[0].id.clone()).await.unwrap();
+    let task = h.finished(&done[0].id).await;
+    assert_eq!(task.status, "completed", "{:?}", task.error);
+    assert!(!task.multipart);
+    assert_eq!(task.upload_id, None, "the recorded upload is forgotten");
+    assert_eq!(stat(&h.secondary, "abortMultipart").await, 1, "and aborted on the server");
+    assert_eq!(objects(&h.secondary).await.get("inbox/file.bin"), Some(&2048));
 }
 
 #[tokio::test]
@@ -1093,7 +1170,9 @@ async fn keys_with_special_characters() {
         .await
         .unwrap();
     let listed: Vec<_> = page.entries.iter().map(|entry| entry.name.as_str()).collect();
-    assert_eq!(listed, ["100% real.txt", "a+b c.txt", "ünïcødé 日本語.txt"]);
+    assert_eq!(listed, ["space folder", "100% real.txt", "a+b c.txt", "ünïcødé 日本語.txt"]);
+    assert_eq!(page.entries[0].kind, "folder");
+    assert_eq!(page.entries[0].key, "e2e-sp/space folder/");
     let page = crate::list_objects(h.state(), PRIMARY.into(), "alpha".into(), "e2e-sp/space folder".into(), None)
         .await
         .unwrap();
