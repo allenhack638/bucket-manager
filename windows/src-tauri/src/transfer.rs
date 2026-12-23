@@ -897,6 +897,9 @@ async fn copy_between_accounts<R: Runtime>(
         local_path: task.local_path.clone(),
         size: expected_size,
         content_type: source_details.content_type.clone(),
+        // `task` holds the size the copy was queued with; the object may
+        // have grown since, past the single-PUT limit.
+        multipart: expected_size > MULTIPART_THRESHOLD,
         ..task.clone()
     };
     if upload_task.multipart {
