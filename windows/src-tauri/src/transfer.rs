@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -118,6 +118,19 @@ impl TransferManager {
         }
     }
 
+    /// A manager that saves to `path` instead of the app's data folder.
+    #[cfg(test)]
+    pub(crate) fn at_path(path: PathBuf) -> Self {
+        Self {
+            tasks: Mutex::new(Vec::new()),
+            controls: Mutex::new(HashMap::new()),
+            running: Mutex::new(HashSet::new()),
+            save_lock: Mutex::new(()),
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_TRANSFERS)),
+            path,
+        }
+    }
+
     /// Waits for a transfer slot. Returns None if the task is paused or
     /// cancelled while it waits, so its runner exits and releases its claim.
     pub async fn wait_for_slot(&self, id: &str) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -198,9 +211,9 @@ impl TransferManager {
             .clone()
     }
 
-    pub fn add_upload(
+    pub fn add_upload<R: Runtime>(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         account_id: &str,
         bucket: &str,
         key: &str,
@@ -233,9 +246,9 @@ impl TransferManager {
         Ok(task)
     }
 
-    pub fn add_download(
+    pub fn add_download<R: Runtime>(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         account_id: &str,
         bucket: &str,
         key: &str,
@@ -268,9 +281,9 @@ impl TransferManager {
         task
     }
 
-    pub fn add_copy(
+    pub fn add_copy<R: Runtime>(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         source_account_id: &str,
         source_bucket: &str,
         source_key: &str,
@@ -309,7 +322,7 @@ impl TransferManager {
         task
     }
 
-    fn push(&self, app: &AppHandle, task: TransferTask) {
+    fn push<R: Runtime>(&self, app: &AppHandle<R>, task: TransferTask) {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.retain(|item| item.id != task.id);
             tasks.push(task.clone());
@@ -318,7 +331,7 @@ impl TransferManager {
         let _ = app.emit("transfer-updated", task);
     }
 
-    pub fn update<F>(&self, app: &AppHandle, id: &str, update: F)
+    pub fn update<F, R: Runtime>(&self, app: &AppHandle<R>, id: &str, update: F)
     where
         F: FnOnce(&mut TransferTask),
     {
@@ -340,7 +353,7 @@ impl TransferManager {
 
     /// Byte-progress update: emitted to the UI but not written to disk, so a
     /// download does not rewrite transfers.json for every chunk.
-    pub fn progress(&self, app: &AppHandle, id: &str, transferred: u64) {
+    pub fn progress<R: Runtime>(&self, app: &AppHandle<R>, id: &str, transferred: u64) {
         let task = self.tasks.lock().ok().and_then(|mut tasks| {
             let task = tasks.iter_mut().find(|task| task.id == id)?;
             task.transferred = transferred;
@@ -351,14 +364,14 @@ impl TransferManager {
         }
     }
 
-    pub fn set_status(&self, app: &AppHandle, id: &str, status: &str, error: Option<String>) {
+    pub fn set_status<R: Runtime>(&self, app: &AppHandle<R>, id: &str, status: &str, error: Option<String>) {
         self.update(app, id, |task| {
             task.status = status.to_string();
             task.error = error;
         });
     }
 
-    pub fn pause(&self, app: &AppHandle, id: &str) {
+    pub fn pause<R: Runtime>(&self, app: &AppHandle<R>, id: &str) {
         if let Some(control) = self
             .controls
             .lock()
@@ -370,7 +383,7 @@ impl TransferManager {
         self.set_status(app, id, "paused", None);
     }
 
-    pub fn resume(&self, app: &AppHandle, id: &str) {
+    pub fn resume<R: Runtime>(&self, app: &AppHandle<R>, id: &str) {
         if let Some(control) = self
             .controls
             .lock()
@@ -382,7 +395,7 @@ impl TransferManager {
         self.set_status(app, id, "queued", None);
     }
 
-    pub fn cancel(&self, app: &AppHandle, id: &str) {
+    pub fn cancel<R: Runtime>(&self, app: &AppHandle<R>, id: &str) {
         if let Some(control) = self
             .controls
             .lock()
@@ -394,7 +407,7 @@ impl TransferManager {
         self.set_status(app, id, "cancelled", None);
     }
 
-    pub fn retry(&self, app: &AppHandle, id: &str) {
+    pub fn retry<R: Runtime>(&self, app: &AppHandle<R>, id: &str) {
         if let Some(control) = self
             .controls
             .lock()
@@ -438,8 +451,8 @@ impl TransferManager {
     }
 }
 
-pub async fn run_upload(
-    app: AppHandle,
+pub async fn run_upload<R: Runtime>(
+    app: AppHandle<R>,
     manager: Arc<TransferManager>,
     account: Account,
     secret: String,
@@ -511,8 +524,8 @@ pub async fn run_upload(
     }
 }
 
-async fn simple_upload(
-    app: &AppHandle,
+async fn simple_upload<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     account: &Account,
     secret: &str,
@@ -547,8 +560,8 @@ async fn simple_upload(
     Ok(())
 }
 
-async fn multipart_upload(
-    app: &AppHandle,
+async fn multipart_upload<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     account: &Account,
     secret: &str,
@@ -618,8 +631,8 @@ async fn multipart_upload(
     result
 }
 
-async fn upload_parts(
-    app: &AppHandle,
+async fn upload_parts<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     client: &aws_sdk_s3::Client,
     task: &TransferTask,
@@ -680,8 +693,8 @@ async fn upload_parts(
     }
 }
 
-pub async fn run_copy(
-    app: AppHandle,
+pub async fn run_copy<R: Runtime>(
+    app: AppHandle<R>,
     manager: Arc<TransferManager>,
     source_account: Account,
     source_secret: String,
@@ -821,8 +834,8 @@ pub async fn run_copy(
     }
 }
 
-async fn copy_between_accounts(
-    app: &AppHandle,
+async fn copy_between_accounts<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     source_account: &Account,
     source_secret: &str,
@@ -937,8 +950,8 @@ fn normalize_etag(etag: &str) -> String {
     etag.trim_matches('"').to_ascii_lowercase()
 }
 
-pub async fn run_download(
-    app: AppHandle,
+pub async fn run_download<R: Runtime>(
+    app: AppHandle<R>,
     manager: Arc<TransferManager>,
     account: Account,
     secret: String,
@@ -1011,8 +1024,8 @@ pub async fn run_download(
     }
 }
 
-async fn download(
-    app: &AppHandle,
+async fn download<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     account: &Account,
     secret: &str,
@@ -1053,8 +1066,8 @@ async fn download(
     Ok(())
 }
 
-async fn write_download(
-    app: &AppHandle,
+async fn write_download<R: Runtime>(
+    app: &AppHandle<R>,
     manager: &TransferManager,
     task: &TransferTask,
     mut body: aws_sdk_s3::primitives::ByteStream,
@@ -1160,14 +1173,7 @@ mod tests {
     use super::*;
 
     fn manager(path: PathBuf) -> Arc<TransferManager> {
-        Arc::new(TransferManager {
-            tasks: Mutex::new(Vec::new()),
-            controls: Mutex::new(HashMap::new()),
-            running: Mutex::new(HashSet::new()),
-            save_lock: Mutex::new(()),
-            slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_TRANSFERS)),
-            path,
-        })
+        Arc::new(TransferManager::at_path(path))
     }
 
     #[test]

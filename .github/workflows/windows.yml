@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - "windows/**"
+      - "scripts/fake_s3.py"
+      - "scripts/run-windows-backend-e2e.*"
       - ".github/workflows/windows.yml"
   pull_request:
     paths:
       - "windows/**"
+      - "scripts/fake_s3.py"
+      - "scripts/run-windows-backend-e2e.*"
       - ".github/workflows/windows.yml"
   workflow_dispatch:
 
@@ -58,6 +62,10 @@ jobs:
 
       - name: Test Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Starts two scripts/fake_s3.py servers and runs src-tauri/src/e2e.rs.
+      - name: Test Rust backend end to end
+        run: ../scripts/run-windows-backend-e2e.ps1
 
       - name: Build Windows installers
         run: npm run tauri -- build

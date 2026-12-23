@@ -6,6 +6,8 @@ serialization/deserialization and the app's listing/metadata code, not auth.
 
 Run: python3 scripts/fake_s3.py 0   # prints "LISTENING <port>"
 Endpoints: /__stats, /__reset, /__last_put, /__health
+Errors: access key E2E-REJECTED-KEY gets InvalidAccessKeyId; bucket "missing"
+gets NoSuchBucket.
 """
 import base64
 import http.server
@@ -38,6 +40,10 @@ DATE = "2026-01-02T03:04:05.000Z"
 HTTP_DATE = formatdate(time.time(), usegmt=True)
 RESUME_DATA = bytes(i % 251 for i in range(2 * 1024 * 1024))
 RESUME_ETAG = '"etag-resume"'
+# Requests signed with this access key fail as an unknown key does on S3, and
+# this bucket does not exist, so clients can test those error paths.
+REJECTED_ACCESS_KEY = "E2E-REJECTED-KEY"
+MISSING_BUCKET = "missing"
 
 
 def decode_aws_chunked(body):
@@ -119,6 +125,32 @@ def prefixes_xml(prefixes):
     return "".join(f"<CommonPrefixes><Prefix>{p}</Prefix></CommonPrefixes>" for p in prefixes)
 
 
+def refuse(handler, bucket, has_body=False):
+    """Answers a request with a rejected key or for the missing bucket."""
+    authorization = handler.headers.get("Authorization", "")
+    if f"Credential={REJECTED_ACCESS_KEY}/" in authorization:
+        code, message, status = (
+            "InvalidAccessKeyId",
+            "The AWS Access Key Id you provided does not exist in our records.",
+            403,
+        )
+    elif bucket == MISSING_BUCKET:
+        code, message, status = "NoSuchBucket", "The specified bucket does not exist", 404
+    else:
+        return False
+    if has_body:
+        # Drain the body so a kept-alive connection stays in sync.
+        read_request_body(handler)
+    bump(code)
+    if handler.command == "HEAD":
+        handler.send_response(status)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+    else:
+        error_response(handler, code, message, status)
+    return True
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -137,6 +169,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         global MAX_ACTIVE_LIST
         bucket, key, query = self.split()
+        if refuse(self, bucket):
+            return
         if bucket is None:
             bump("listBuckets")
             buckets = "".join(
@@ -285,6 +319,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         bucket, key, query = self.split()
+        if refuse(self, bucket):
+            return
         with LOCK:
             stored = OBJECTS.get(key)
         if stored:
@@ -326,6 +362,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_PUT(self):
         bucket, key, query = self.split()
+        if refuse(self, bucket, has_body=True):
+            return
         if bucket == "denied":
             # Drain the body so a kept-alive connection stays in sync.
             read_request_body(self)
@@ -404,6 +442,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         global NEXT_UPLOAD
         bucket, key, query = self.split()
+        if refuse(self, bucket, has_body=True):
+            return
         if bucket == "denied":
             # Drain the body so a kept-alive connection stays in sync.
             read_request_body(self)
@@ -463,6 +503,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         bucket, key, query = self.split()
+        if refuse(self, bucket):
+            return
         upload_id = query.get("uploadId", [None])[0]
         if upload_id:
             with LOCK:
