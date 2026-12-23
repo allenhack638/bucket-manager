@@ -48,16 +48,16 @@ attaches a DMG plus SHA-256 checksum to the GitHub release. The DMG is not
 notarized, so after each download users must allow the app in **System
 Settings → Privacy & Security** or remove its quarantine attribute.
 
-The certificate is not trusted by Gatekeeper; its job is to give every release
-the same code identity. A Keychain item's access rule names the app by its
-bundle ID and certificate, so a later build signed with the same certificate
-reads saved secrets without asking for the login password (macOS adds the new
-build to the item's partition list silently). An ad-hoc signature changes with
-every build, which made macOS ask once per saved secret after each update.
+The certificate is not trusted by Gatekeeper; it gives every release the same
+signing certificate, so a Keychain item's access rule (bundle ID plus
+certificate) keeps matching across updates.
 
-The first release signed this way still asks once per saved secret, because
-items saved by earlier ad-hoc builds name the old identity. Click **Always
-Allow**; later updates do not ask.
+It does not stop the Keychain prompt after an update. Each item also has a
+partition list, and an app without an Apple Team ID is listed by its cdhash,
+which changes with every build. So macOS asks for the login password once per
+saved secret after each update; **Always Allow** adds the new build. Only a
+Developer ID certificate (a stable `teamid:` partition) removes this. Check an
+item's lists with `security dump-keychain -a` (it reads no secrets).
 
 ### Signing certificate
 
@@ -85,8 +85,8 @@ gh secret set MACOS_SIGNING_PASSWORD
 command. `-legacy` keeps the `.p12` in the format `security import` reads.
 
 Back up `signing.p12` and its password somewhere safe, such as a password
-manager. A new certificate changes the app's identity, and every user is asked
-for the Keychain password once more after the next update. The certificate is
+manager. A new certificate changes the app's identity, so saved secrets' access
+rules stop matching and each one has to be allowed again. The certificate is
 valid for 20 years; `codesign` refuses an expired one.
 
 To build a release-identical app locally, import `signing.p12` into a keychain

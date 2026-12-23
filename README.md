@@ -444,8 +444,9 @@ headers, never the secret).
 - GitHub release builds are signed with the project's own certificate and
   Hardened Runtime but are not notarized; macOS requires a one-time **System Settings → Privacy & Security → Open Anyway** step or quarantine removal.
   Developer ID signing and notarization remain optional for trusted distribution.
-  Updates signed with the same certificate keep Keychain access; local ad-hoc
-  builds may re-prompt.
+  macOS asks for the login Keychain password once per saved account after each
+  update, because builds without an Apple Developer ID get a new identity each
+  time; click **Always Allow**.
 - The app is not App Sandboxed; see [SECURITY.md](SECURITY.md) for the migration
   requirements before enabling it.
 - The window uses native macOS traffic lights at top-left; offscreen snapshot
