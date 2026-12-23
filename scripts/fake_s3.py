@@ -137,6 +137,7 @@ LAB_MODE = os.environ.get("FAKE_S3_LAB") == "1"
 BASE_BUCKETS = ["alpha", "beta", "denied", "fast", "slow"]
 LAB_BUCKETS = ["lab", "lab-archive"]
 LAB = {}  # (bucket, key) -> {"body", "content_type", "modified"}
+LAB_UPLOADS = {}  # upload id -> {"bucket", "key", "content_type", "parts": {number: bytes}}
 LAB_CREDENTIALS = dict(
     pair.split(":", 1)
     for pair in os.environ.get("FAKE_S3_CREDENTIALS", "").split(",")
@@ -188,6 +189,19 @@ def lab_listing_xml(bucket, query):
         f"<KeyCount>{len(rows) + len(prefixes)}</KeyCount><MaxKeys>1000</MaxKeys>"
         f"<IsTruncated>false</IsTruncated>{common_xml}{contents}</ListBucketResult>"
     )
+
+
+def lab_range(header, size):
+    """(start, end) for a single "bytes=" range, or None for the whole body.
+    Handles "a-b", "a-" and the suffix form "-n" (the last n bytes)."""
+    if not header.startswith("bytes=") or not size:
+        return None
+    first, _, last = header[6:].split(",")[0].strip().partition("-")
+    if first == "":
+        return max(0, size - int(last or 0)), size - 1
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    return start, end
 
 
 def lab_store(bucket, key, body, content_type="application/octet-stream"):
@@ -307,6 +321,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 xml_response(self, body, content_type="application/json")
             elif key == "seed" and method == "PUT":
                 body = read_request_body(self)
+                with LOCK:
+                    if query["bucket"][0] not in LAB_BUCKETS:
+                        LAB_BUCKETS.append(query["bucket"][0])
                 lab_store(query["bucket"][0], query["key"][0], body, "text/plain")
                 xml_response(self, "{}", content_type="application/json")
             elif key == "outage":
@@ -369,6 +386,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 error_response(self, "NotImplemented", "Not supported by the lab", 501)
             return True
+        if self.lab_multipart(bucket, key, query):
+            return True
         if method in ("GET", "HEAD"):
             with LOCK:
                 stored = LAB.get((bucket, key))
@@ -380,13 +399,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return True
             full = stored["body"]
             body, status, extra = full, 200, []
-            range_header = self.headers.get("Range", "")
-            if method == "GET" and range_header.startswith("bytes=") and full:
-                start_text, _, end_text = range_header[6:].partition("-")
-                start = int(start_text or 0)
-                end = min(int(end_text), len(full) - 1) if end_text else len(full) - 1
+            span = lab_range(self.headers.get("Range", ""), len(full)) if method == "GET" else None
+            if span:
+                start, end = span
                 extra.append(("Content-Range", f"bytes {start}-{end}/{len(full)}"))
                 body, status = full[start:end + 1], 206
+            if method == "GET":
+                bump("getObject")
             self.send_response(status)
             self.send_header("Content-Type", stored["content_type"])
             self.send_header("Content-Length", str(len(body)))
@@ -426,6 +445,94 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 LAB.pop((bucket, key), None)
             bump("delete")
+            self.empty_response(204)
+            return True
+        return False
+
+    def lab_multipart(self, bucket, key, query):
+        """Multipart upload and UploadPartCopy into lab buckets."""
+        method = self.command
+        upload_id = query.get("uploadId", [None])[0]
+        if method == "POST" and "uploads" in query:
+            read_request_body(self)
+            with LOCK:
+                upload_id = f"lab-upload-{len(LAB_UPLOADS) + 1}-{time.time_ns()}"
+                LAB_UPLOADS[upload_id] = {
+                    "bucket": bucket,
+                    "key": key,
+                    "content_type": self.headers.get("Content-Type", "application/octet-stream"),
+                    "parts": {},
+                }
+            bump("createMultipart")
+            xml_response(
+                self,
+                f'<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="{XMLNS}">'
+                f"<Bucket>{bucket}</Bucket><Key>{xml_escape(key)}</Key><UploadId>{upload_id}</UploadId>"
+                "</InitiateMultipartUploadResult>",
+            )
+            return True
+        if not upload_id:
+            return False
+        with LOCK:
+            upload = LAB_UPLOADS.get(upload_id)
+        if upload is None:
+            if method in ("PUT", "POST"):
+                read_request_body(self)
+            error_response(self, "NoSuchUpload", "The upload does not exist", 404)
+            return True
+        if method == "PUT" and "partNumber" in query:
+            number = int(query["partNumber"][0])
+            body = read_request_body(self)
+            copy_source = urllib.parse.unquote_plus(self.headers.get("x-amz-copy-source", ""))
+            if copy_source:
+                source_bucket, _, source_key = copy_source.lstrip("/").partition("/")
+                with LOCK:
+                    source = LAB.get((source_bucket, source_key))
+                if source is None:
+                    error_response(self, "NoSuchKey", "The specified key does not exist.", 404)
+                    return True
+                data = source["body"]
+                span = lab_range(self.headers.get("x-amz-copy-source-range", ""), len(data))
+                body = data[span[0]:span[1] + 1] if span else data
+            with LOCK:
+                upload["parts"][number] = body
+            bump("uploadPart")
+            if copy_source:
+                xml_response(
+                    self,
+                    f'<?xml version="1.0" encoding="UTF-8"?><CopyPartResult xmlns="{XMLNS}">'
+                    f"<LastModified>{DATE}</LastModified><ETag>&quot;{lab_etag(body)}&quot;</ETag></CopyPartResult>",
+                )
+            else:
+                self.empty_response(200, [("ETag", f'"{lab_etag(body)}"')])
+            return True
+        if method == "POST":
+            body = read_request_body(self)
+            try:
+                ns = {"s3": XMLNS}
+                root = ET.fromstring(body)
+                numbers = [int(part.findtext("s3:PartNumber", namespaces=ns)) for part in root.findall(".//s3:Part", ns)]
+                if not numbers:
+                    numbers = [int(part.findtext("PartNumber")) for part in root.findall(".//Part")]
+                with LOCK:
+                    payload = b"".join(upload["parts"][number] for number in numbers or sorted(upload["parts"]))
+                    LAB_UPLOADS.pop(upload_id, None)
+            except (ET.ParseError, KeyError, TypeError, ValueError):
+                error_response(self, "InvalidPart", "Missing or invalid parts", 400)
+                return True
+            lab_store(upload["bucket"], upload["key"], payload, upload["content_type"])
+            bump("completeMultipart")
+            xml_response(
+                self,
+                f'<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult xmlns="{XMLNS}">'
+                f"<Bucket>{upload['bucket']}</Bucket><Key>{xml_escape(upload['key'])}</Key>"
+                f"<ETag>&quot;{lab_etag(payload)}-{len(numbers)}&quot;</ETag></CompleteMultipartUploadResult>",
+            )
+            return True
+        if method == "DELETE":
+            with LOCK:
+                LAB_UPLOADS.pop(upload_id, None)
+            bump("abortMultipart")
             self.empty_response(204)
             return True
         return False
