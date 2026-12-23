@@ -8,11 +8,12 @@
 //   MSEDGEDRIVER  msedgedriver.exe matching the WebView2 runtime (default: from PATH)
 //   PYTHON        interpreter for scripts/fake_s3.py
 //   E2E_LAUNCH    "driver" (default): tauri-driver has msedgedriver start the app.
-//                 "attach": the lab starts the app with a WebView2 DevTools port
-//                 and msedgedriver attaches to it (still through tauri-driver).
-//                 On current windows-latest images msedgedriver cannot start a
-//                 WebView2 app itself ("DevToolsActivePort file doesn't exist",
-//                 the same failure as tauri-apps/webdriver-example's own CI).
+//                 "attach": the lab starts the app with a fixed WebView2 DevTools
+//                 port and msedgedriver attaches to it (still through tauri-driver).
+//
+// msedgedriver hands the app its WebView2 settings in environment variables,
+// which the runtime ignores when the app passes its own options; in test mode
+// the app applies them itself (src-tauri/src/test_mode.rs).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

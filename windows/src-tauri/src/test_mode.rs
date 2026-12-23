@@ -49,6 +49,57 @@ pub fn keyring_service(base: &str) -> String {
     }
 }
 
+/// wry's own default, which any override must keep.
+const WRY_DEFAULT_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+/// The WebView2 user data folder and browser arguments for every window in
+/// the lab. msedgedriver asks for a DevTools port through the
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` / `WEBVIEW2_USER_DATA_FOLDER`
+/// variables, but the runtime ignores them when the app passes its own
+/// options (Tauri always does), so the app applies them itself. All windows
+/// must share one folder and argument list to share one WebView2 browser.
+pub fn webview_overrides() -> Option<(PathBuf, String)> {
+    let profile = profile()?;
+    let folder = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile.join("webview2"));
+    let extra = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    Some((folder, merge_browser_args(WRY_DEFAULT_ARGS, &extra)))
+}
+
+/// Applies `webview_overrides` to the windows declared in tauri.conf.json.
+pub fn apply_to_config(config: &mut tauri::Config) {
+    let Some((folder, args)) = webview_overrides() else {
+        return;
+    };
+    for window in &mut config.app.windows {
+        window.data_directory = Some(folder.clone());
+        window.additional_browser_args = Some(args.clone());
+    }
+}
+
+/// Joins two argument lists, folding every `--disable-features=` into one
+/// switch (Chromium only honours the last one).
+fn merge_browser_args(base: &str, extra: &str) -> String {
+    let mut features: Vec<&str> = Vec::new();
+    let mut others: Vec<&str> = Vec::new();
+    for token in base.split_whitespace().chain(extra.split_whitespace()) {
+        match token.strip_prefix("--disable-features=") {
+            Some(list) => features.extend(list.split(',').filter(|item| !item.is_empty())),
+            None if !others.contains(&token) => others.push(token),
+            None => {}
+        }
+    }
+    features.dedup();
+    let mut result = Vec::new();
+    if !features.is_empty() {
+        result.push(format!("--disable-features={}", features.join(",")));
+    }
+    result.extend(others.into_iter().map(str::to_string));
+    result.join(" ")
+}
+
 /// Paths the lab queued for the next Upload dialog (one per line in
 /// `<profile>/dialog/open.txt`, consumed on read; no file means "cancelled").
 /// `None` outside the lab, so the app shows the native dialog.
@@ -78,4 +129,21 @@ pub fn test_dialog_save(default_name: String) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "download".into());
     Some(directory.join(name).to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_browser_args;
+
+    #[test]
+    fn merges_disabled_features_into_one_switch() {
+        assert_eq!(
+            merge_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI",
+                "--remote-debugging-port=0 --disable-features=Prewarm --no-first-run"
+            ),
+            "--disable-features=msWebOOUI,msPdfOOUI,Prewarm --remote-debugging-port=0 --no-first-run"
+        );
+        assert_eq!(merge_browser_args("--disable-features=a", ""), "--disable-features=a");
+    }
 }

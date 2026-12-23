@@ -704,11 +704,16 @@ fn open_logs_window_impl(app: &AppHandle, state: &AppState, tab: &str) -> Result
     // Created on demand: a hidden window kept from startup polled logs in the
     // background, kept the app alive after the main window closed, and could
     // never be reopened once closed. The new window reads the pending tab.
-    tauri::WebviewWindowBuilder::new(app, "logs", tauri::WebviewUrl::App("index.html".into()))
-        .title("Logs & Statistics")
-        .inner_size(1080.0, 680.0)
-        .min_inner_size(820.0, 480.0)
-        .center()
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(app, "logs", tauri::WebviewUrl::App("index.html".into()))
+            .title("Logs & Statistics")
+            .inner_size(1080.0, 680.0)
+            .min_inner_size(820.0, 480.0)
+            .center();
+    if let Some((folder, args)) = test_mode::webview_overrides() {
+        builder = builder.data_directory(folder).additional_browser_args(&args);
+    }
+    builder
         .build()
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -1154,6 +1159,8 @@ pub fn run() {
         },
         Some("success".into()),
     );
+    let mut context = tauri::generate_context!();
+    test_mode::apply_to_config(context.config_mut());
     let result = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses this window and
         // exits before it can touch transfers.json or in-flight temp files.
@@ -1370,7 +1377,7 @@ pub fn run() {
             test_mode::test_dialog_open,
             test_mode::test_dialog_save
         ])
-        .run(tauri::generate_context!());
+        .run(context);
 
     match result {
         Ok(()) => startup_log("run returned Ok"),
