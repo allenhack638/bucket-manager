@@ -91,7 +91,7 @@ export async function openBucket(name) {
 export async function waitForListing() {
   await browser.waitUntil(
     async () => {
-      const status = await $(".browser-status span");
+      const status = await $(".browser-status > span:first-child");
       if (!(await status.isExisting())) return false;
       const value = await status.getText();
       return value === "Ready" || value === "Error";
@@ -194,7 +194,7 @@ export async function fillAccountForm({ name, accessKey, secret, endpointUrl, pa
   await $("#secret-key").setValue(secret);
   await $("#region").setValue("us-east-1");
   await $("#endpoint").setValue(endpointUrl);
-  const pathStyleBox = $(".sheet-checkbox-field input[type=checkbox]");
+  const pathStyleBox = $("//label[contains(., 'Use path-style addressing')]/input");
   if ((await pathStyleBox.isSelected()) !== pathStyle) await pathStyleBox.click();
 }
 

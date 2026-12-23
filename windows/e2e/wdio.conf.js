@@ -7,9 +7,6 @@
 //   TAURI_DRIVER  tauri-driver binary (default: ~/.cargo/bin/tauri-driver)
 //   MSEDGEDRIVER  msedgedriver.exe matching the WebView2 runtime (default: from PATH)
 //   PYTHON        interpreter for scripts/fake_s3.py
-//   E2E_LAUNCH    "driver" (default): tauri-driver has msedgedriver start the app.
-//                 "attach": the lab starts the app with a fixed WebView2 DevTools
-//                 port and msedgedriver attaches to it (still through tauri-driver).
 //
 // msedgedriver hands the app its WebView2 settings in environment variables,
 // which the runtime ignores when the app passes its own options; in test mode
@@ -28,12 +25,8 @@ const APP =
 const TAURI_DRIVER = process.env.TAURI_DRIVER ?? path.join(os.homedir(), ".cargo", "bin", `tauri-driver${exe}`);
 const FAKE_S3 = path.resolve(E2E_DIR, "..", "..", "scripts", "fake_s3.py");
 
-const LAUNCH = process.env.E2E_LAUNCH ?? "driver";
-const DEVTOOLS_PORT = 9222;
-
 let fakeServer;
 let tauriDriver;
-let app;
 let driverExpectedExit = false;
 
 function killApp() {
@@ -132,21 +125,9 @@ export const config = {
     fakeServer?.kill();
   },
 
-  beforeSession: async (_config, capabilities, specs) => {
+  beforeSession: async (_config, _capabilities, specs) => {
     killApp();
     const name = path.basename(specs[0] ?? "session").replace(/\W+/g, "-");
-    if (LAUNCH === "attach") {
-      const appLog = fs.openSync(path.join(ARTIFACTS, `app-${name}.log`), "a");
-      app = spawn(APP, [], {
-        env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEVTOOLS_PORT}` },
-        stdio: ["ignore", appLog, appLog],
-      });
-      await waitForUrl(`http://127.0.0.1:${DEVTOOLS_PORT}/json/version`, "the app's WebView2 DevTools port", 60000);
-      delete capabilities["tauri:options"];
-      capabilities.browserName = "webview2";
-      capabilities["ms:edgeChromium"] = true;
-      capabilities["ms:edgeOptions"] = { debuggerAddress: `127.0.0.1:${DEVTOOLS_PORT}` };
-    }
     const log = fs.openSync(path.join(ARTIFACTS, `tauri-driver-${name}.log`), "a");
     const native = nativeDriver(name);
     const args = native ? ["--native-driver", native] : [];
@@ -175,7 +156,6 @@ export const config = {
   afterSession: () => {
     driverExpectedExit = true;
     tauriDriver?.kill();
-    app?.kill();
     killApp();
   },
 };
@@ -183,7 +163,6 @@ export const config = {
 function shutdown() {
   driverExpectedExit = true;
   tauriDriver?.kill();
-  app?.kill();
   fakeServer?.kill();
 }
 process.on("exit", shutdown);

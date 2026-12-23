@@ -38,7 +38,7 @@ describe("Error paths", () => {
       .$(".size-cell")
       .doubleClick();
     expect(await waitForBanner()).toBe("AccessDenied (HTTP 403): Access Denied");
-    await expect($(".browser-status span")).toHaveText("Error");
+    await expect($(".browser-status > span:first-child")).toHaveText("Error");
     await shot("denied-folder");
     await $(".error-banner button").click();
     await openBucket("lab");
@@ -103,7 +103,7 @@ describe("Error paths", () => {
     expect(message).toMatch(/connect|refused|dispatch|io error|timed out/i);
     expect(message).not.toMatch(/\[object Object\]/);
     expect(message.length).toBeGreaterThan(20);
-    await expect($(".browser-status span")).toHaveText("Error");
+    await expect($(".browser-status > span:first-child")).toHaveText("Error");
 
     // When the server is back, Refresh lists the folder again and clears the error.
     await browser.waitUntil(

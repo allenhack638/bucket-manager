@@ -121,19 +121,10 @@ jobs:
         working-directory: windows/e2e
         run: npm ci
 
-      - name: Probe app launch by msedgedriver (diagnostic)
-        continue-on-error: true
-        working-directory: windows/e2e
-        env:
-          BM_APP: ${{ github.workspace }}\windows\src-tauri\target\release\bucket-manager-windows.exe
-          E2E_LAUNCH: driver
-        run: npx wdio run wdio.conf.js --spec specs/01-first-run.e2e.js
-
       - name: Run the UI tests
         working-directory: windows/e2e
         env:
           BM_APP: ${{ github.workspace }}\windows\src-tauri\target\release\bucket-manager-windows.exe
-          E2E_LAUNCH: attach
         run: npm test
 
       - name: Upload screenshots and logs
