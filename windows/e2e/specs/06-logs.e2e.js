@@ -46,11 +46,15 @@ describe("Logs & Statistics window", () => {
   });
 
   it("lists the actions taken in the main window", async () => {
-    await browser.waitUntil(async () => (await logRows()).some((line) => line.includes("logs-proof/")), {
-      timeout: 30000,
-      timeoutMsg: "the new folder never showed up in the logs",
-    });
+    // Newest first: the rows above this launch's "Startup" are this session's.
+    const thisSession = (lines) => lines.slice(0, lines.findIndex((line) => line.includes("Startup")));
+    await browser.waitUntil(
+      async () => thisSession(await logRows()).some((line) => line.includes("PutObject") && line.includes("lab")),
+      { timeout: 30000, timeoutMsg: "the new folder (PutObject in lab) never showed up in the logs" },
+    );
     const lines = await logRows();
+    // Object keys are left out of the log unless Settings turns them on.
+    expect(lines.some((line) => line.includes("logs-proof"))).toBe(false);
     const has = (operation) => lines.some((line) => line.includes(operation));
     // From this session and the earlier specs (the log is kept on disk).
     for (const operation of ["PutObject", "ListObjectsV2", "ListBuckets", "SaveAccount", "DeleteObject", "CopyObject", "MoveObject", "GetObject"]) {
@@ -60,10 +64,10 @@ describe("Logs & Statistics window", () => {
   });
 
   it("searches the log", async () => {
-    await $(".logs-search").setValue("logs-proof");
+    await $(".logs-search").setValue("MoveObject");
     await browser.waitUntil(async () => {
       const lines = await logRows();
-      return lines.length > 0 && lines.every((line) => line.includes("logs-proof"));
+      return lines.length > 0 && lines.every((line) => line.includes("MoveObject"));
     }, { timeoutMsg: "search did not narrow the log" });
     await $(".logs-search").setValue("");
   });
