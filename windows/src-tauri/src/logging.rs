@@ -281,7 +281,7 @@ impl LogStore {
 }
 
 fn config_dir() -> PathBuf {
-    dirs::config_dir()
+    crate::test_mode::config_dir()
         .unwrap_or_else(|| std::env::temp_dir())
         .join("BucketManager")
 }

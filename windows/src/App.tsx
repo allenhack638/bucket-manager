@@ -1059,7 +1059,7 @@ export default function App() {
     if (!accountId || !bucket || busy) return;
     let picked: string | string[] | null;
     try {
-      picked = await open({ multiple: true, title: "Upload files" });
+      picked = (await api.testDialogOpen()) ?? (await open({ multiple: true, title: "Upload files" }));
     } catch (nextError) {
       setError(`File dialog failed: ${errorMessage(nextError)}`);
       return;
@@ -1092,7 +1092,9 @@ export default function App() {
       for (const entry of files) {
         let destination: string | null;
         try {
-          destination = await save({ title: "Download object", defaultPath: safeFileName(entry.name) });
+          destination =
+            (await api.testDialogSave(safeFileName(entry.name)))
+            ?? (await save({ title: "Download object", defaultPath: safeFileName(entry.name) }));
         } catch (nextError) {
           setError(`Save dialog failed: ${errorMessage(nextError)}`);
           break;

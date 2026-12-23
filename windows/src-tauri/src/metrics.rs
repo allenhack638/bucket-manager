@@ -35,7 +35,7 @@ pub struct MetricsStore {
 
 impl MetricsStore {
     pub fn new() -> Self {
-        let path = dirs::config_dir()
+        let path = crate::test_mode::config_dir()
             .unwrap_or_else(|| std::env::temp_dir())
             .join("BucketManager")
             .join("metrics.json");

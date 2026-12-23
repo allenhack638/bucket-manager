@@ -95,7 +95,7 @@ impl Drop for RunClaim {
 
 impl TransferManager {
     pub fn load() -> Self {
-        let path = dirs::config_dir()
+        let path = crate::test_mode::config_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("BucketManager")
             .join("transfers.json");

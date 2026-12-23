@@ -1,0 +1,137 @@
+name: Windows UI E2E
+
+on:
+  pull_request:
+    paths:
+      - "windows/**"
+      - "scripts/fake_s3.py"
+      - ".github/workflows/windows-e2e.yml"
+  push:
+    branches: [test/windows-ui-e2e]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TAURI_DRIVER_VERSION: 2.2.0
+
+jobs:
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: windows
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          check-latest: true
+          cache: npm
+          cache-dependency-path: |
+            windows/package-lock.json
+            windows/e2e/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Reuse the Windows workflow's cache (saved only from main) read-only.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+          shared-key: windows-tauri
+          save-if: false
+
+      - name: Install frontend dependencies
+        run: npm ci --include=dev
+
+      - name: Build the app (no installer)
+        run: npm run tauri -- build --no-bundle
+
+      - name: Cache tauri-driver
+        id: tauri-driver-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri-driver.exe
+          key: tauri-driver-${{ runner.os }}-${{ env.TAURI_DRIVER_VERSION }}
+
+      - name: Install tauri-driver
+        if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --locked --version ${{ env.TAURI_DRIVER_VERSION }}
+
+      # Edge WebDriver must match the WebView2 runtime the app runs in, or the
+      # session hangs while connecting.
+      - name: Download the matching Edge WebDriver
+        shell: pwsh
+        run: |
+          $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
+            "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$client"
+          )
+          $version = $null
+          foreach ($key in $keys) {
+            if (Test-Path $key) {
+              $value = (Get-ItemProperty $key).pv
+              if ($value -and $value -ne '0.0.0.0') { $version = $value; break }
+            }
+          }
+          if (-not $version) {
+            $version = (Get-Item "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
+          }
+          Write-Host "WebView2 runtime: $version"
+          $dir = Join-Path $env:RUNNER_TEMP 'msedgedriver'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = Join-Path $dir 'edgedriver.zip'
+          $downloaded = $false
+          foreach ($url in @(
+            "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip",
+            "https://msedgedriver.azureedge.net/$version/edgedriver_win64.zip"
+          )) {
+            try { Invoke-WebRequest $url -OutFile $zip; $downloaded = $true; break }
+            catch { Write-Host "Download failed: $url" }
+          }
+          if ($downloaded) {
+            Expand-Archive $zip -DestinationPath $dir -Force
+            $driver = Join-Path $dir 'msedgedriver.exe'
+          } else {
+            # The tool the Tauri docs use; it reads the same WebView2 version.
+            cargo install --git https://github.com/chippers/msedgedriver-tool
+            Push-Location $dir
+            & "$HOME\.cargo\bin\msedgedriver-tool.exe"
+            Pop-Location
+            $driver = Join-Path $dir 'msedgedriver.exe'
+          }
+          & $driver --version
+          "MSEDGEDRIVER=$driver" >> $env:GITHUB_ENV
+
+      - name: Install test dependencies
+        working-directory: windows/e2e
+        run: npm ci
+
+      - name: Run the UI tests
+        working-directory: windows/e2e
+        env:
+          BM_APP: ${{ github.workspace }}\windows\src-tauri\target\release\bucket-manager-windows.exe
+        run: npm test
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ui-e2e
+          if-no-files-found: warn
+          retention-days: 14
+          path: windows/e2e/artifacts/

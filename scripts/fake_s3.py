@@ -6,16 +6,29 @@ serialization/deserialization and the app's listing/metadata code, not auth.
 
 Run: python3 scripts/fake_s3.py 0   # prints "LISTENING <port>"
 Endpoints: /__stats, /__reset, /__last_put, /__health
+
+FAKE_S3_LAB=1 adds a "lab mode" for the Windows UI tests (windows/e2e): the
+buckets "lab" and "lab-archive" (plus any bucket created with CreateBucket)
+behave like real storage, with per-bucket objects and real delimiter listings;
+FAKE_S3_CREDENTIALS="AKID:secret[,AKID:secret]" makes it verify SigV4
+signatures, so a wrong secret fails as on S3; and /__lab/* control endpoints
+seed objects, report them, or simulate a server outage. Without FAKE_S3_LAB
+nothing changes for the macOS suite.
 """
 import base64
+import hashlib
+import hmac
 import http.server
 import json
 import os
+import re
+import socket
 import sys
 import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from email.utils import formatdate
 
 STATS = {}
@@ -119,11 +132,304 @@ def prefixes_xml(prefixes):
     return "".join(f"<CommonPrefixes><Prefix>{p}</Prefix></CommonPrefixes>" for p in prefixes)
 
 
+# --- Lab mode (FAKE_S3_LAB=1), used only by the Windows UI tests -------------
+LAB_MODE = os.environ.get("FAKE_S3_LAB") == "1"
+BASE_BUCKETS = ["alpha", "beta", "denied", "fast", "slow"]
+LAB_BUCKETS = ["lab", "lab-archive"]
+LAB = {}  # (bucket, key) -> {"body", "content_type", "modified"}
+LAB_CREDENTIALS = dict(
+    pair.split(":", 1)
+    for pair in os.environ.get("FAKE_S3_CREDENTIALS", "").split(",")
+    if ":" in pair
+)
+SERVER = {"server": None, "outage": 0.0, "connections": set()}
+AUTH_RE = re.compile(
+    r"AWS4-HMAC-SHA256\s+Credential=([^/,\s]+)/([^,\s]+),\s*"
+    r"SignedHeaders=([^,\s]+),\s*Signature=([0-9a-f]+)"
+)
+
+
+def xml_escape(value):
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def lab_etag(body):
+    return hashlib.md5(body).hexdigest()
+
+
+def lab_listing_xml(bucket, query):
+    prefix = query.get("prefix", [""])[0]
+    delimiter = query.get("delimiter", [None])[0] or None
+    with LOCK:
+        stored = {k: v for (b, k), v in LAB.items() if b == bucket and k.startswith(prefix)}
+    rows, prefixes = [], []
+    for key in sorted(stored):
+        rest = key[len(prefix):]
+        if delimiter and delimiter in rest:
+            common = prefix + rest.split(delimiter, 1)[0] + delimiter
+            if common not in prefixes:
+                prefixes.append(common)
+        else:
+            rows.append(key)
+    contents = "".join(
+        "<Contents>"
+        f"<Key>{xml_escape(key)}</Key><LastModified>{stored[key]['modified']}</LastModified>"
+        f"<ETag>&quot;{lab_etag(stored[key]['body'])}&quot;</ETag>"
+        f"<Size>{len(stored[key]['body'])}</Size><StorageClass>STANDARD</StorageClass>"
+        "</Contents>"
+        for key in rows
+    )
+    common_xml = "".join(
+        f"<CommonPrefixes><Prefix>{xml_escape(p)}</Prefix></CommonPrefixes>" for p in prefixes
+    )
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="{XMLNS}">'
+        f"<Name>{bucket}</Name><Prefix>{xml_escape(prefix)}</Prefix>"
+        f"<KeyCount>{len(rows) + len(prefixes)}</KeyCount><MaxKeys>1000</MaxKeys>"
+        f"<IsTruncated>false</IsTruncated>{common_xml}{contents}</ListBucketResult>"
+    )
+
+
+def lab_store(bucket, key, body, content_type="application/octet-stream"):
+    with LOCK:
+        LAB[(bucket, key)] = {
+            "body": body,
+            "content_type": content_type,
+            "modified": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        }
+
+
+def start_outage(seconds):
+    """Close the listener and every open connection, then listen again later."""
+    def run():
+        SERVER["outage"] = seconds
+        SERVER["server"].shutdown()
+        with LOCK:
+            connections = list(SERVER["connections"])
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def sigv4_problem(handler):
+    """None when the request is unsigned, no credentials are configured, or the
+    SigV4 signature matches; otherwise an (S3 code, message) pair."""
+    auth = handler.headers.get("Authorization")
+    if not LAB_CREDENTIALS or not auth:
+        return None
+    match = AUTH_RE.match(auth)
+    if not match:
+        return ("AccessDenied", "Unsupported Authorization header.")
+    access_key, scope, signed_headers, signature = match.groups()
+    secret = LAB_CREDENTIALS.get(access_key)
+    if secret is None:
+        return ("InvalidAccessKeyId", "The AWS Access Key Id you provided does not exist in our records.")
+    parsed = urllib.parse.urlsplit(handler.path)
+
+    def encode(value):
+        return urllib.parse.quote(value, safe="-_.~")
+
+    query = "&".join(
+        f"{k}={v}"
+        for k, v in sorted(
+            (encode(k), encode(v))
+            for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        )
+    )
+    headers = "".join(
+        f"{name}:{','.join(' '.join(value.split()) for value in handler.headers.get_all(name, []))}\n"
+        for name in signed_headers.split(";")
+    )
+    payload = handler.headers.get("x-amz-content-sha256", "UNSIGNED-PAYLOAD")
+    canonical = "\n".join(
+        [handler.command, parsed.path or "/", query, headers, signed_headers, payload]
+    )
+    to_sign = "\n".join([
+        "AWS4-HMAC-SHA256",
+        handler.headers.get("x-amz-date", ""),
+        scope,
+        hashlib.sha256(canonical.encode()).hexdigest(),
+    ])
+    key = ("AWS4" + secret).encode()
+    for part in scope.split("/"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    expected = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    if hmac.compare_digest(expected, signature):
+        return None
+    print(f"SIGV4 MISMATCH for {access_key}; canonical request:\n{canonical}\n---", flush=True)
+    return (
+        "SignatureDoesNotMatch",
+        "The request signature we calculated does not match the signature you provided. "
+        "Check your key and signing method.",
+    )
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *args):
         pass
+
+    def setup(self):
+        super().setup()
+        if LAB_MODE:
+            with LOCK:
+                SERVER["connections"].add(self.connection)
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            if LAB_MODE:
+                with LOCK:
+                    SERVER["connections"].discard(self.connection)
+
+    def empty_response(self, status, headers=()):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def lab(self):
+        """Answers lab-mode requests; False lets the fixtures below answer."""
+        if not LAB_MODE:
+            return False
+        bucket, key, query = self.split()
+        method = self.command
+        if bucket == "__lab":
+            if key == "objects":
+                with LOCK:
+                    body = json.dumps({f"{b}/{k}": len(v["body"]) for (b, k), v in LAB.items()})
+                xml_response(self, body, content_type="application/json")
+            elif key == "seed" and method == "PUT":
+                body = read_request_body(self)
+                lab_store(query["bucket"][0], query["key"][0], body, "text/plain")
+                xml_response(self, "{}", content_type="application/json")
+            elif key == "outage":
+                xml_response(self, "{}", content_type="application/json")
+                start_outage(float(query.get("seconds", ["10"])[0]))
+            else:
+                error_response(self, "NotFound", "Unknown lab endpoint", 404)
+            return True
+        problem = sigv4_problem(self)
+        if problem:
+            if method in ("PUT", "POST"):
+                read_request_body(self)
+            if method == "HEAD":
+                self.empty_response(403)
+            else:
+                error_response(self, problem[0], problem[1], 403)
+            return True
+        if bucket is None:
+            if method != "GET":
+                return False
+            buckets = "".join(
+                f"<Bucket><Name>{name}</Name><CreationDate>{DATE}</CreationDate></Bucket>"
+                for name in BASE_BUCKETS + LAB_BUCKETS
+            )
+            xml_response(
+                self,
+                f'<?xml version="1.0" encoding="UTF-8"?><ListAllMyBucketsResult xmlns="{XMLNS}">'
+                "<Owner><ID>e2e</ID><DisplayName>e2e</DisplayName></Owner>"
+                f"<Buckets>{buckets}</Buckets></ListAllMyBucketsResult>",
+            )
+            return True
+        if key == "" and method == "PUT" and bucket not in BASE_BUCKETS:
+            read_request_body(self)
+            with LOCK:
+                exists = bucket in LAB_BUCKETS
+                if not exists:
+                    LAB_BUCKETS.append(bucket)
+            if exists:
+                error_response(self, "BucketAlreadyOwnedByYou", "You already own this bucket.", 409)
+            else:
+                self.empty_response(200, [("Location", f"/{bucket}")])
+            return True
+        if bucket not in LAB_BUCKETS:
+            return False
+        if key == "":
+            if method == "GET" and "list-type" in query:
+                bump("list")
+                xml_response(self, lab_listing_xml(bucket, query))
+            elif method == "HEAD":
+                self.empty_response(200, [("x-amz-bucket-region", "us-east-1")])
+            elif method == "DELETE":
+                with LOCK:
+                    empty = not any(b == bucket for (b, _) in LAB)
+                    if empty:
+                        LAB_BUCKETS.remove(bucket)
+                if empty:
+                    self.empty_response(204)
+                else:
+                    error_response(self, "BucketNotEmpty", "The bucket you tried to delete is not empty", 409)
+            else:
+                error_response(self, "NotImplemented", "Not supported by the lab", 501)
+            return True
+        if method in ("GET", "HEAD"):
+            with LOCK:
+                stored = LAB.get((bucket, key))
+            if stored is None:
+                if method == "HEAD":
+                    self.empty_response(404)
+                else:
+                    error_response(self, "NoSuchKey", "The specified key does not exist.", 404)
+                return True
+            full = stored["body"]
+            body, status, extra = full, 200, []
+            range_header = self.headers.get("Range", "")
+            if method == "GET" and range_header.startswith("bytes=") and full:
+                start_text, _, end_text = range_header[6:].partition("-")
+                start = int(start_text or 0)
+                end = min(int(end_text), len(full) - 1) if end_text else len(full) - 1
+                extra.append(("Content-Range", f"bytes {start}-{end}/{len(full)}"))
+                body, status = full[start:end + 1], 206
+            self.send_response(status)
+            self.send_header("Content-Type", stored["content_type"])
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", f'"{lab_etag(full)}"')
+            self.send_header("Last-Modified", HTTP_DATE)
+            self.send_header("Accept-Ranges", "bytes")
+            for name, value in extra:
+                self.send_header(name, value)
+            self.end_headers()
+            if method == "GET":
+                self.wfile.write(body)
+            return True
+        if method == "PUT" and "partNumber" not in query:
+            body = read_request_body(self)
+            copy_source = urllib.parse.unquote_plus(self.headers.get("x-amz-copy-source", ""))
+            if copy_source:
+                source_bucket, _, source_key = copy_source.lstrip("/").partition("/")
+                with LOCK:
+                    source = LAB.get((source_bucket, source_key))
+                if source is None:
+                    error_response(self, "NoSuchKey", "The specified key does not exist.", 404)
+                    return True
+                lab_store(bucket, key, source["body"], source["content_type"])
+                bump(f"copySource:{copy_source.lstrip('/')}")
+                xml_response(
+                    self,
+                    f'<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult xmlns="{XMLNS}">'
+                    f"<LastModified>{DATE}</LastModified>"
+                    f"<ETag>&quot;{lab_etag(source['body'])}&quot;</ETag></CopyObjectResult>",
+                )
+                return True
+            lab_store(bucket, key, body, self.headers.get("Content-Type", "application/octet-stream"))
+            bump("put")
+            self.empty_response(200, [("ETag", f'"{lab_etag(body)}"')])
+            return True
+        if method == "DELETE" and "uploadId" not in query:
+            with LOCK:
+                LAB.pop((bucket, key), None)
+            bump("delete")
+            self.empty_response(204)
+            return True
+        return False
+
 
     def split(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -136,6 +442,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         global MAX_ACTIVE_LIST
+        if self.lab():
+            return
         bucket, key, query = self.split()
         if bucket is None:
             bump("listBuckets")
@@ -284,6 +592,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_HEAD(self):
+        if self.lab():
+            return
         bucket, key, query = self.split()
         with LOCK:
             stored = OBJECTS.get(key)
@@ -325,6 +635,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_PUT(self):
+        if self.lab():
+            return
         bucket, key, query = self.split()
         if bucket == "denied":
             # Drain the body so a kept-alive connection stays in sync.
@@ -403,6 +715,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         global NEXT_UPLOAD
+        if self.lab():
+            return
         bucket, key, query = self.split()
         if bucket == "denied":
             # Drain the body so a kept-alive connection stays in sync.
@@ -462,6 +776,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return error_response(self, "InvalidRequest", "Unsupported POST", 400)
 
     def do_DELETE(self):
+        if self.lab():
+            return
         bucket, key, query = self.split()
         upload_id = query.get("uploadId", [None])[0]
         if upload_id:
@@ -676,8 +992,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"LISTENING {server.server_address[1]}", flush=True)
-    server.serve_forever()
+    port = server.server_address[1]
+    print(f"LISTENING {port}", flush=True)
+    while True:
+        SERVER["server"] = server
+        server.serve_forever()
+        # Only a lab-mode outage stops serve_forever; listen again after it.
+        server.server_close()
+        print(f"OUTAGE {SERVER['outage']}s", flush=True)
+        time.sleep(SERVER["outage"])
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        print(f"LISTENING {port}", flush=True)
 
 
 if __name__ == "__main__":
