@@ -7,6 +7,12 @@
 //   TAURI_DRIVER  tauri-driver binary (default: ~/.cargo/bin/tauri-driver)
 //   MSEDGEDRIVER  msedgedriver.exe matching the WebView2 runtime (default: from PATH)
 //   PYTHON        interpreter for scripts/fake_s3.py
+//   E2E_LAUNCH    "driver" (default): tauri-driver has msedgedriver start the app.
+//                 "attach": the lab starts the app with a WebView2 DevTools port
+//                 and msedgedriver attaches to it (still through tauri-driver).
+//                 On current windows-latest images msedgedriver cannot start a
+//                 WebView2 app itself ("DevToolsActivePort file doesn't exist",
+//                 the same failure as tauri-apps/webdriver-example's own CI).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,8 +27,12 @@ const APP =
 const TAURI_DRIVER = process.env.TAURI_DRIVER ?? path.join(os.homedir(), ".cargo", "bin", `tauri-driver${exe}`);
 const FAKE_S3 = path.resolve(E2E_DIR, "..", "..", "scripts", "fake_s3.py");
 
+const LAUNCH = process.env.E2E_LAUNCH ?? "driver";
+const DEVTOOLS_PORT = 9222;
+
 let fakeServer;
 let tauriDriver;
+let app;
 let driverExpectedExit = false;
 
 function killApp() {
@@ -31,18 +41,28 @@ function killApp() {
   }
 }
 
-async function waitForDriver(timeoutMs = 30000) {
+async function waitForUrl(url, what, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch("http://127.0.0.1:4444/status");
+      const response = await fetch(url);
       if (response.ok) return;
     } catch {
       // not listening yet
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("tauri-driver did not start listening on port 4444");
+  throw new Error(`${what} did not start listening (${url})`);
+}
+
+/** msedgedriver behind a wrapper that keeps a verbose log per session. */
+function nativeDriver(name) {
+  const driver = process.env.MSEDGEDRIVER;
+  if (!driver || !windows) return driver;
+  const wrapper = path.join(ARTIFACTS, `msedgedriver-${name}.cmd`);
+  const log = path.join(ARTIFACTS, `msedgedriver-${name}.log`);
+  fs.writeFileSync(wrapper, `@"${driver}" %* --verbose "--log-path=${log}"\r\n`);
+  return wrapper;
 }
 
 export const config = {
@@ -111,11 +131,24 @@ export const config = {
     fakeServer?.kill();
   },
 
-  beforeSession: async (_config, _capabilities, specs) => {
+  beforeSession: async (_config, capabilities, specs) => {
     killApp();
     const name = path.basename(specs[0] ?? "session").replace(/\W+/g, "-");
+    if (LAUNCH === "attach") {
+      const appLog = fs.openSync(path.join(ARTIFACTS, `app-${name}.log`), "a");
+      app = spawn(APP, [], {
+        env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEVTOOLS_PORT}` },
+        stdio: ["ignore", appLog, appLog],
+      });
+      await waitForUrl(`http://127.0.0.1:${DEVTOOLS_PORT}/json/version`, "the app's WebView2 DevTools port", 60000);
+      delete capabilities["tauri:options"];
+      capabilities.browserName = "webview2";
+      capabilities["ms:edgeChromium"] = true;
+      capabilities["ms:edgeOptions"] = { debuggerAddress: `127.0.0.1:${DEVTOOLS_PORT}` };
+    }
     const log = fs.openSync(path.join(ARTIFACTS, `tauri-driver-${name}.log`), "a");
-    const args = process.env.MSEDGEDRIVER ? ["--native-driver", process.env.MSEDGEDRIVER] : [];
+    const native = nativeDriver(name);
+    const args = native ? ["--native-driver", native] : [];
     driverExpectedExit = false;
     tauriDriver = spawn(TAURI_DRIVER, args, { stdio: ["ignore", log, log] });
     tauriDriver.on("error", (error) => {
@@ -125,7 +158,7 @@ export const config = {
     tauriDriver.on("exit", (code) => {
       if (!driverExpectedExit) console.error("tauri-driver exited with code", code);
     });
-    await waitForDriver();
+    await waitForUrl("http://127.0.0.1:4444/status", "tauri-driver");
   },
 
   afterTest: async (test, _context, { passed }) => {
@@ -141,6 +174,7 @@ export const config = {
   afterSession: () => {
     driverExpectedExit = true;
     tauriDriver?.kill();
+    app?.kill();
     killApp();
   },
 };
@@ -148,6 +182,7 @@ export const config = {
 function shutdown() {
   driverExpectedExit = true;
   tauriDriver?.kill();
+  app?.kill();
   fakeServer?.kill();
 }
 process.on("exit", shutdown);
