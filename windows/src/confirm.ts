@@ -10,7 +10,13 @@ import { api } from "./api";
  */
 export async function confirmAction(message: string, title: string, okLabel: string) {
   // The UI tests answer here instead of in a native dialog (test mode only).
-  const scripted = await api.testDialogConfirm(message);
+  // If that call fails, ask normally rather than silently doing nothing.
+  let scripted: boolean | null = null;
+  try {
+    scripted = await api.testDialogConfirm(message);
+  } catch {
+    scripted = null;
+  }
   if (scripted !== null) return scripted;
   return confirm(message, { title, kind: "warning", okLabel, cancelLabel: "Cancel" });
 }
