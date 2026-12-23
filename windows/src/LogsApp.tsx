@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
+import { confirmAction } from "./confirm";
 import type { LogFilter, LogRecord, LoggingSettings, RequestMetric } from "./types";
 import { applyAppearance, initAppearance, type Appearance } from "./theme";
 import "./logs.css";
@@ -68,6 +69,8 @@ export default function LogsApp() {
   const [settings, setSettings] = useState<LoggingSettings | null>(null);
   const [settingsStatus, setSettingsStatus] = useState("");
   const [saving, setSaving] = useState(false);
+  // One Clear Statistics question at a time, however fast the clicks.
+  const clearing = useRef(false);
 
   const filter = useMemo<LogFilter>(
     () => ({
@@ -372,9 +375,13 @@ export default function LogsApp() {
             <button
               className="button"
               onClick={() => {
-                if (window.confirm("Clear request statistics? Audit records are retained.")) {
-                  void api.clearStatistics().then(loadStats);
-                }
+                if (clearing.current) return;
+                clearing.current = true;
+                void confirmAction("Clear request statistics? Audit records are retained.", "Clear Statistics", "Clear")
+                  .then((clear) => (clear ? api.clearStatistics().then(loadStats) : undefined))
+                  .finally(() => {
+                    clearing.current = false;
+                  });
               }}
             >
               Clear Statistics

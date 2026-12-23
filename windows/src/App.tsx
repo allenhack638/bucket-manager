@@ -12,6 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open, save } from "@tauri-apps/plugin-dialog";
 import appIcon from "./assets/app-icon.png";
 import { api } from "./api";
+import { confirmAction } from "./confirm";
 import { safeFileName } from "./fileName";
 import { AUTO_CHECK_INTERVAL_MS, fetchUpdate } from "./updates";
 import { applyAppearance, initAppearance, type Appearance } from "./theme";
@@ -688,6 +689,11 @@ export default function App() {
   const [error, setError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const refreshTimer = useRef<number | undefined>(undefined);
+  // Set before a confirmation is asked and held until the action ends: `busy`
+  // is only set after the answer, so a quick second click could otherwise
+  // queue a second question (and a second run of the action).
+  const removingAccount = useRef(false);
+  const deletingEntries = useRef(false);
   // The transfer listener is registered once; it reads the current view here.
   const viewRef = useRef({ accountId: "", bucket: "", prefix: "" });
   const transferChangesView = (task: TransferTask) => {
@@ -1012,15 +1018,21 @@ export default function App() {
   const removeAccount = async (target: Account) => {
     const message = `Remove the account "${target.name}" from Bucket Manager?\n\n`
       + "Its saved credentials are deleted from this PC. Buckets and objects in storage are not affected.";
-    if (!window.confirm(message)) return;
-    // Close the dialog first so an error shows in the main window, not under it.
-    setDialog(null);
+    if (removingAccount.current) return;
+    removingAccount.current = true;
     try {
-      await api.deleteAccount(target.id);
-      if (accountId === target.id) setAccountId("");
-      await loadAccounts();
-    } catch (nextError) {
-      setError(errorMessage(nextError));
+      if (!(await confirmAction(message, "Remove account", "Remove"))) return;
+      // Close the dialog first so an error shows in the main window, not under it.
+      setDialog(null);
+      try {
+        await api.deleteAccount(target.id);
+        if (accountId === target.id) setAccountId("");
+        await loadAccounts();
+      } catch (nextError) {
+        setError(errorMessage(nextError));
+      }
+    } finally {
+      removingAccount.current = false;
     }
   };
 
@@ -1059,7 +1071,7 @@ export default function App() {
     if (!accountId || !bucket || busy) return;
     let picked: string | string[] | null;
     try {
-      picked = await open({ multiple: true, title: "Upload files" });
+      picked = (await api.testDialogOpen()) ?? (await open({ multiple: true, title: "Upload files" }));
     } catch (nextError) {
       setError(`File dialog failed: ${errorMessage(nextError)}`);
       return;
@@ -1092,7 +1104,9 @@ export default function App() {
       for (const entry of files) {
         let destination: string | null;
         try {
-          destination = await save({ title: "Download object", defaultPath: safeFileName(entry.name) });
+          destination =
+            (await api.testDialogSave(safeFileName(entry.name)))
+            ?? (await save({ title: "Download object", defaultPath: safeFileName(entry.name) }));
         } catch (nextError) {
           setError(`Save dialog failed: ${errorMessage(nextError)}`);
           break;
@@ -1108,22 +1122,26 @@ export default function App() {
   };
 
   const deleteEntries = async (targets: ObjectEntry[]) => {
-    if (!accountId || !bucket || busy || !targets.length) return;
-    if (!window.confirm(`Delete ${targets.length} item${targets.length === 1 ? "" : "s"}? This cannot be undone.`)) {
-      return;
-    }
-
-    setBusy(true);
-    setError("");
+    if (!accountId || !bucket || busy || !targets.length || deletingEntries.current) return;
+    deletingEntries.current = true;
     try {
-      for (const entry of targets) {
-        await api.deleteObject(accountId, bucket, entry.key);
+      const question = `Delete ${targets.length} item${targets.length === 1 ? "" : "s"}? This cannot be undone.`;
+      if (!(await confirmAction(question, "Delete", "Delete"))) return;
+
+      setBusy(true);
+      setError("");
+      try {
+        for (const entry of targets) {
+          await api.deleteObject(accountId, bucket, entry.key);
+        }
+        refresh();
+      } catch (nextError) {
+        setError(errorMessage(nextError));
+      } finally {
+        setBusy(false);
       }
-      refresh();
-    } catch (nextError) {
-      setError(errorMessage(nextError));
     } finally {
-      setBusy(false);
+      deletingEntries.current = false;
     }
   };
 
@@ -1382,7 +1400,11 @@ export default function App() {
               type="button"
               title="Filter objects"
               aria-label="Filter objects"
-              onClick={() => setShowFilter((value) => !value)}
+              onClick={() => {
+                // A closed filter must not keep hiding rows out of sight.
+                if (showFilter) setFilter("");
+                setShowFilter(!showFilter);
+              }}
             >
               <Icon name="filter" />
             </button>

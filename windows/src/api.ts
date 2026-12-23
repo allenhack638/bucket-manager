@@ -64,4 +64,9 @@ export const api = {
   resumeTransfer: (id: string) => invoke<void>("resume_transfer", { id }),
   cancelTransfer: (id: string) => invoke<void>("cancel_transfer", { id }),
   retryTransfer: (id: string) => invoke<void>("retry_transfer", { id }),
+  // Test mode only (BM_TEST_PROFILE): null in normal use, so callers fall
+  // back to the native dialogs. See src-tauri/src/test_mode.rs.
+  testDialogOpen: () => invoke<string[] | null>("test_dialog_open"),
+  testDialogSave: (defaultName: string) => invoke<string | null>("test_dialog_save", { defaultName }),
+  testDialogConfirm: (message: string) => invoke<boolean | null>("test_dialog_confirm", { message }),
 };

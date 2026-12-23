@@ -4,6 +4,7 @@ mod e2e;
 mod logging;
 mod metrics;
 mod s3;
+mod test_mode;
 mod transfer;
 
 use accounts::{Account, AccountInput, AccountStore};
@@ -705,11 +706,16 @@ fn open_logs_window_impl(app: &AppHandle, state: &AppState, tab: &str) -> Result
     // Created on demand: a hidden window kept from startup polled logs in the
     // background, kept the app alive after the main window closed, and could
     // never be reopened once closed. The new window reads the pending tab.
-    tauri::WebviewWindowBuilder::new(app, "logs", tauri::WebviewUrl::App("index.html".into()))
-        .title("Logs & Statistics")
-        .inner_size(1080.0, 680.0)
-        .min_inner_size(820.0, 480.0)
-        .center()
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(app, "logs", tauri::WebviewUrl::App("index.html".into()))
+            .title("Logs & Statistics")
+            .inner_size(1080.0, 680.0)
+            .min_inner_size(820.0, 480.0)
+            .center();
+    if let Some((folder, args)) = test_mode::webview_overrides() {
+        builder = builder.data_directory(folder).additional_browser_args(&args);
+    }
+    builder
         .build()
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -934,7 +940,7 @@ async fn start_cross_account_transfer<R: Runtime>(
 }
 
 fn appearance_path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|directory| directory.join("BucketManager").join("appearance.txt"))
+    test_mode::config_dir().map(|directory| directory.join("BucketManager").join("appearance.txt"))
 }
 
 fn load_appearance() -> AppearanceMode {
@@ -986,7 +992,7 @@ fn apply_appearance(app: &AppHandle, state: &AppState, value: &str) -> Result<()
 }
 
 fn date_format_path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|directory| directory.join("BucketManager").join("date-format.txt"))
+    test_mode::config_dir().map(|directory| directory.join("BucketManager").join("date-format.txt"))
 }
 
 fn load_date_format() -> DateFormat {
@@ -1026,7 +1032,7 @@ fn apply_date_format(app: &AppHandle, state: &AppState, value: &str) -> Result<(
 }
 
 fn auto_update_path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|directory| directory.join("BucketManager").join("update-check.txt"))
+    test_mode::config_dir().map(|directory| directory.join("BucketManager").join("update-check.txt"))
 }
 
 fn load_auto_update_check() -> bool {
@@ -1061,7 +1067,7 @@ fn toggle_auto_update_check(state: &AppState) -> Result<(), String> {
 }
 
 fn startup_log(message: &str) {
-    let directory = dirs::data_local_dir()
+    let directory = test_mode::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("BucketManager");
     let _ = std::fs::create_dir_all(&directory);
@@ -1076,6 +1082,56 @@ fn startup_log(message: &str) {
             SystemTime::now().duration_since(UNIX_EPOCH)
         );
     }
+}
+
+fn handle_menu_event(app: &AppHandle, id: &str) {
+    if let Some(mode) = id.strip_prefix("appearance:") {
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Err(error) = apply_appearance(app, &state, mode) {
+                startup_log(&format!("appearance change failed: {error}"));
+            }
+        }
+    } else if let Some(format) = id.strip_prefix("date-format:") {
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Err(error) = apply_date_format(app, &state, format) {
+                startup_log(&format!("date format change failed: {error}"));
+            }
+        }
+    } else if id == "help:check-updates" {
+        let _ = app.emit("check-for-updates", ());
+    } else if id == "help:auto-update" {
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Err(error) = toggle_auto_update_check(&state) {
+                startup_log(&format!("update setting change failed: {error}"));
+            }
+        }
+    } else if let Some(tab) = id.strip_prefix("window:") {
+        // Tauri documents that creating a window inside an event
+        // handler can deadlock on Windows; do it on another thread.
+        let app = app.clone();
+        let tab = tab.to_string();
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        std::thread::spawn(move || {
+            // Two quick clicks must not race to create the window.
+            let _opening = OPENING.lock();
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Err(error) = open_logs_window_impl(&app, &state, &tab) {
+                    startup_log(&format!("open logs window failed: {error}"));
+                }
+            }
+        });
+    }
+}
+
+/// Runs a menu command for the UI lab, which cannot click native menus.
+/// Refused unless the app was started in test mode (see `test_mode`).
+#[tauri::command]
+fn test_menu_action(app: AppHandle, id: String) -> Result<(), String> {
+    if test_mode::profile().is_none() {
+        return Err("Menu actions can only be scripted in test mode.".into());
+    }
+    handle_menu_event(&app, &id);
+    Ok(())
 }
 
 pub fn run() {
@@ -1105,6 +1161,8 @@ pub fn run() {
         },
         Some("success".into()),
     );
+    let mut context = tauri::generate_context!();
+    test_mode::apply_to_config(context.config_mut());
     let result = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses this window and
         // exits before it can touch transfers.json or in-flight temp files.
@@ -1132,6 +1190,8 @@ pub fn run() {
         })
         .setup(move |app| {
             startup_log("setup");
+            // After the single-instance check: only the instance that stays records it.
+            test_mode::record_pid();
 
             let state = app.state::<AppState>();
             state.transfers.remove_stale_temps();
@@ -1284,45 +1344,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            if let Some(mode) = id.strip_prefix("appearance:") {
-                if let Some(state) = app.try_state::<AppState>() {
-                    if let Err(error) = apply_appearance(app, &state, mode) {
-                        startup_log(&format!("appearance change failed: {error}"));
-                    }
-                }
-            } else if let Some(format) = id.strip_prefix("date-format:") {
-                if let Some(state) = app.try_state::<AppState>() {
-                    if let Err(error) = apply_date_format(app, &state, format) {
-                        startup_log(&format!("date format change failed: {error}"));
-                    }
-                }
-            } else if id == "help:check-updates" {
-                let _ = app.emit("check-for-updates", ());
-            } else if id == "help:auto-update" {
-                if let Some(state) = app.try_state::<AppState>() {
-                    if let Err(error) = toggle_auto_update_check(&state) {
-                        startup_log(&format!("update setting change failed: {error}"));
-                    }
-                }
-            } else if let Some(tab) = id.strip_prefix("window:") {
-                // Tauri documents that creating a window inside an event
-                // handler can deadlock on Windows; do it on another thread.
-                let app = app.clone();
-                let tab = tab.to_string();
-                static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-                std::thread::spawn(move || {
-                    // Two quick clicks must not race to create the window.
-                    let _opening = OPENING.lock();
-                    if let Some(state) = app.try_state::<AppState>() {
-                        if let Err(error) = open_logs_window_impl(&app, &state, &tab) {
-                            startup_log(&format!("open logs window failed: {error}"));
-                        }
-                    }
-                });
-            }
-        })
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .invoke_handler(tauri::generate_handler![
             list_transfers,
             enqueue_upload,
@@ -1354,9 +1376,13 @@ pub fn run() {
             list_objects,
             delete_object,
             create_folder,
-            start_cross_account_transfer
+            start_cross_account_transfer,
+            test_menu_action,
+            test_mode::test_dialog_open,
+            test_mode::test_dialog_save,
+            test_mode::test_dialog_confirm
         ])
-        .run(tauri::generate_context!());
+        .run(context);
 
     match result {
         Ok(()) => startup_log("run returned Ok"),

@@ -7,6 +7,11 @@ use uuid::Uuid;
 
 const KEYRING_SERVICE: &str = "com.bucketmanager.windows.secret";
 
+/// The Credential Manager entry holding an account's secret.
+fn secret_entry(id: &str) -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new(&crate::test_mode::keyring_service(KEYRING_SERVICE), id)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -114,7 +119,7 @@ impl AccountStore {
                 .cloned()
                 .ok_or_else(|| "The secret for this account is unavailable.".to_string());
         }
-        let entry = keyring::Entry::new(KEYRING_SERVICE, id).map_err(|error| error.to_string())?;
+        let entry = secret_entry(id).map_err(|error| error.to_string())?;
         entry.get_password().map_err(|error| {
             format!(
                 "The secret for this account is unavailable in Windows Credential Manager: {error}"
@@ -176,7 +181,7 @@ impl AccountStore {
         #[cfg(not(test))]
         let secret_saved = false;
         if !secret.is_empty() && !secret_saved {
-            let entry = keyring::Entry::new(KEYRING_SERVICE, &id)
+            let entry = secret_entry(&id)
                 .map_err(|error| format!("Could not open Windows Credential Manager: {error}"))?;
             entry
                 .set_password(secret)
@@ -231,7 +236,7 @@ impl AccountStore {
             }
             return Ok(());
         }
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, id) {
+        if let Ok(entry) = secret_entry(id) {
             let _ = entry.delete_credential();
         }
         Ok(())
@@ -247,7 +252,7 @@ impl AccountStore {
 }
 
 fn accounts_path() -> Result<PathBuf, String> {
-    let base = dirs::config_dir().ok_or_else(|| "Could not locate AppData.".to_string())?;
+    let base = crate::test_mode::config_dir().ok_or_else(|| "Could not locate AppData.".to_string())?;
     Ok(base.join("BucketManager").join("accounts.json"))
 }
 
