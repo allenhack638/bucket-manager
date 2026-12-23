@@ -41,3 +41,5 @@ keyring = { version = "3", features = ["linux-native"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# The mock runtime drives the commands in the end-to-end tests (src/e2e.rs).
+tauri = { version = "2", features = ["test"] }

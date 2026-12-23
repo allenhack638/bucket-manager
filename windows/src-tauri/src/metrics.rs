@@ -61,6 +61,15 @@ impl MetricsStore {
         }
     }
 
+    /// A store that saves to `path` instead of the app's data folder.
+    #[cfg(test)]
+    pub(crate) fn at_path(path: PathBuf) -> Self {
+        Self {
+            path,
+            rows: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub fn record(
         &self,
         account_id: &str,

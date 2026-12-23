@@ -77,6 +77,17 @@ impl LogStore {
         store
     }
 
+    /// A store that writes under `dir` instead of the app's data folder.
+    #[cfg(test)]
+    pub(crate) fn in_dir(dir: &Path) -> Self {
+        let dir = dir.join("logs");
+        let _ = fs::create_dir_all(&dir);
+        Self {
+            dir,
+            settings: Mutex::new(LoggingSettings::default()),
+        }
+    }
+
 
     pub fn settings(&self) -> LoggingSettings {
         self.settings.lock().map(|s| s.clone()).unwrap_or_default()

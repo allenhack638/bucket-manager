@@ -1,4 +1,6 @@
 mod accounts;
+#[cfg(test)]
+mod e2e;
 mod logging;
 mod metrics;
 mod s3;
@@ -17,7 +19,7 @@ use tauri::menu::{
     CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem,
     SubmenuBuilder,
 };
-use tauri::{AppHandle, Emitter, Manager, State, Wry};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use transfer::{TransferManager, TransferTask};
 
@@ -109,7 +111,7 @@ fn list_transfers(state: State<'_, AppState>) -> Vec<TransferTask> {
 
 /// Starts a runner; if that fails (missing account or secret), marks the task
 /// failed instead of leaving it queued with nothing running it.
-fn start_transfer(app: &AppHandle, state: &AppState, task: TransferTask) -> Result<(), String> {
+fn start_transfer<R: Runtime>(app: &AppHandle<R>, state: &AppState, task: TransferTask) -> Result<(), String> {
     let id = task.id.clone();
     spawn_transfer(app, state, task).inspect_err(|error| {
         if !state.transfers.is_running(&id) {
@@ -118,7 +120,7 @@ fn start_transfer(app: &AppHandle, state: &AppState, task: TransferTask) -> Resu
     })
 }
 
-fn spawn_transfer(app: &AppHandle, state: &AppState, task: TransferTask) -> Result<(), String> {
+fn spawn_transfer<R: Runtime>(app: &AppHandle<R>, state: &AppState, task: TransferTask) -> Result<(), String> {
     let account = state.store.get(&task.account_id)?;
     let secret = state.store.secret(&task.account_id)?;
     let manager = state.transfers.clone();
@@ -181,8 +183,8 @@ fn spawn_transfer(app: &AppHandle, state: &AppState, task: TransferTask) -> Resu
 }
 
 #[tauri::command]
-fn enqueue_upload(
-    app: AppHandle,
+fn enqueue_upload<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: String,
     bucket: String,
@@ -197,8 +199,8 @@ fn enqueue_upload(
 }
 
 #[tauri::command]
-fn enqueue_download(
-    app: AppHandle,
+fn enqueue_download<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     id: String,
     bucket: String,
@@ -214,12 +216,12 @@ fn enqueue_download(
 }
 
 #[tauri::command]
-fn pause_transfer(app: AppHandle, state: State<'_, AppState>, id: String) {
+fn pause_transfer<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: String) {
     state.transfers.pause(&app, &id);
 }
 
 #[tauri::command]
-async fn resume_transfer(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn resume_transfer<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let Some(task) = state.transfers.get(&id) else {
         return Err("Transfer not found.".to_string());
     };
@@ -239,7 +241,7 @@ async fn resume_transfer(app: AppHandle, state: State<'_, AppState>, id: String)
 }
 
 #[tauri::command]
-fn cancel_transfer(app: AppHandle, state: State<'_, AppState>, id: String) {
+fn cancel_transfer<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: String) {
     state.transfers.cancel(&app, &id);
     // A running upload aborts its own parts; a stopped one left by a crash or
     // a failed abort is cleaned up here.
@@ -252,7 +254,7 @@ fn cancel_transfer(app: AppHandle, state: State<'_, AppState>, id: String) {
 
 /// A task cancelled before it got a transfer slot never ran, so nothing
 /// aborted the multipart upload a previous run may have recorded.
-fn cancelled_while_waiting(app: &AppHandle, id: &str) {
+fn cancelled_while_waiting<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let Some(state) = app.try_state::<AppState>() else { return };
     if !state.transfers.is_cancelled(id) {
         return;
@@ -264,7 +266,7 @@ fn cancelled_while_waiting(app: &AppHandle, id: &str) {
 
 /// Aborts a multipart upload recorded on a task that has no runner, in the
 /// background, and forgets the id once S3 confirms it is gone.
-fn abort_recorded_upload(app: &AppHandle, state: &AppState, task: &TransferTask) {
+fn abort_recorded_upload<R: Runtime>(app: &AppHandle<R>, state: &AppState, task: &TransferTask) {
     let Some(upload_id) = task.upload_id.clone() else { return };
     // Copies upload to the destination account, bucket and key.
     let (account_id, bucket, key) = if task.kind == "copy" {
@@ -297,7 +299,7 @@ fn abort_recorded_upload(app: &AppHandle, state: &AppState, task: &TransferTask)
 }
 
 #[tauri::command]
-async fn retry_transfer(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn retry_transfer<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let Some(task) = state.transfers.get(&id) else {
         return Err("Transfer not found.".to_string());
     };
@@ -430,7 +432,7 @@ fn save_account(state: State<'_, AppState>, input: AccountInput) -> Result<Accou
 }
 
 #[tauri::command]
-fn delete_account(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+fn delete_account<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, id: String) -> Result<(), String> {
     // Abort partial uploads recorded for this account while its credentials
     // still exist; afterwards nothing could clean them up.
     for task in state.transfers.list() {
@@ -791,8 +793,8 @@ fn same_storage(left: &Account, right: &Account) -> bool {
 }
 
 #[tauri::command]
-async fn start_cross_account_transfer(
-    app: AppHandle,
+async fn start_cross_account_transfer<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     source_account_id: String,
     source_bucket: String,
