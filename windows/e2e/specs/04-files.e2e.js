@@ -4,6 +4,7 @@ import { browser, $, expect } from "@wdio/globals";
 import { DOWNLOADS, WORK, ensureDir, serverObjects } from "../lab.js";
 import {
   actionButton,
+  answerConfirm,
   answerDialog,
   breadcrumbs,
   bucketRow,
@@ -95,7 +96,7 @@ describe("Files: upload, download, folders, delete, buckets", () => {
 
   it("asks before deleting, and dismissing keeps the file", async () => {
     await rowCheckbox(UPLOAD_B).click();
-    const message = await answerDialog(() => actionButton("delete").click(), { accept: false });
+    const message = await answerConfirm(() => actionButton("delete").click(), { accept: false });
     expect(message).toBe("Delete 1 item? This cannot be undone.");
     await browser.pause(500);
     expect(await rowNames()).toContain(UPLOAD_B);
@@ -103,7 +104,7 @@ describe("Files: upload, download, folders, delete, buckets", () => {
   });
 
   it("deletes the selected file after confirmation", async () => {
-    const message = await answerDialog(() => actionButton("delete").click());
+    const message = await answerConfirm(() => actionButton("delete").click());
     expect(message).toBe("Delete 1 item? This cannot be undone.");
     await waitForNoRow(UPLOAD_B);
     expect((await serverObjects())[`lab/docs/${UPLOAD_B}`]).toBeUndefined();
@@ -114,7 +115,7 @@ describe("Files: upload, download, folders, delete, buckets", () => {
   it("deletes a folder with everything in it", async () => {
     await rowCheckbox("reports").click();
     await rowCheckbox(UPLOAD_A).click();
-    const message = await answerDialog(() => actionButton("delete").click());
+    const message = await answerConfirm(() => actionButton("delete").click());
     expect(message).toBe("Delete 2 items? This cannot be undone.");
     await waitForNoRow("reports");
     await waitForNoRow(UPLOAD_A);

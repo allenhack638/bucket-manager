@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
+import { confirmAction } from "./confirm";
 import type { LogFilter, LogRecord, LoggingSettings, RequestMetric } from "./types";
 import { applyAppearance, initAppearance, type Appearance } from "./theme";
 import "./logs.css";
@@ -372,9 +373,8 @@ export default function LogsApp() {
             <button
               className="button"
               onClick={() => {
-                if (window.confirm("Clear request statistics? Audit records are retained.")) {
-                  void api.clearStatistics().then(loadStats);
-                }
+                void confirmAction("Clear request statistics? Audit records are retained.", "Clear Statistics", "Clear")
+                  .then((clear) => (clear ? api.clearStatistics().then(loadStats) : undefined));
               }}
             >
               Clear Statistics

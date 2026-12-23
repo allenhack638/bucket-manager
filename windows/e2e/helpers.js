@@ -120,9 +120,9 @@ export async function goToBreadcrumb(label) {
 }
 
 /**
- * Answers the window.confirm / window.prompt that `trigger` opens and returns
- * its message. Real WebView2 script dialogs are driven through WebDriver's
- * alert commands.
+ * Answers the window.prompt that `trigger` opens (New Folder, New bucket,
+ * Delete bucket) and returns its message. Prompts are real WebView2 script
+ * dialogs, driven through WebDriver's alert commands.
  */
 export async function answerDialog(trigger, { accept = true, input } = {}) {
   await trigger();
@@ -177,15 +177,31 @@ export function queueUploadDialog(paths) {
 
 /** Calls a Tauri command from the page, like the app's own api.ts does. */
 export async function invoke(command, args = {}) {
-  return browser.executeAsync(
-    (name, payload, done) => {
+  return browser.execute(
+    (name, payload) =>
       window.__TAURI_INTERNALS__
         .invoke(name, payload)
-        .then((value) => done({ value }), (error) => done({ error: String(error) }));
-    },
+        .then((value) => ({ value }), (error) => ({ error: String(error) })),
     command,
     args,
   );
+}
+
+/**
+ * Answers the OK/Cancel question that `trigger` asks and returns its text.
+ * The app asks through a native dialog, which WebDriver cannot reach; in test
+ * mode it takes the answer from the profile instead (test_dialog_confirm).
+ */
+export async function answerConfirm(trigger, { accept = true } = {}) {
+  const directory = path.join(PROFILE, "dialog");
+  fs.mkdirSync(directory, { recursive: true });
+  const log = path.join(directory, "confirm-log.txt");
+  const asked = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean) : []);
+  const before = asked().length;
+  fs.writeFileSync(path.join(directory, "confirm.txt"), accept ? "ok" : "cancel");
+  await trigger();
+  await browser.waitUntil(async () => asked().length > before, { timeoutMsg: "no confirmation was asked" });
+  return asked()[before].replaceAll("\\n", "\n");
 }
 
 export async function fillAccountForm({ name, accessKey, secret, endpointUrl, pathStyle = true }) {

@@ -131,6 +131,36 @@ pub fn test_dialog_save(default_name: String) -> Option<String> {
     Some(directory.join(name).to_string_lossy().into_owned())
 }
 
+/// The lab's answer to the next OK/Cancel question: the first line of
+/// `<profile>/dialog/confirm.txt` ("ok" or anything else for Cancel), consumed
+/// on read; no queued answer means Cancel. Each question is appended to
+/// `confirm-log.txt` so the lab can check its wording. `None` outside the lab,
+/// so the app shows the native dialog.
+#[tauri::command]
+pub fn test_dialog_confirm(message: String) -> Option<bool> {
+    use std::io::Write;
+    let directory = profile()?.join("dialog");
+    let _ = std::fs::create_dir_all(&directory);
+    let queue = directory.join("confirm.txt");
+    let contents = std::fs::read_to_string(&queue).unwrap_or_default();
+    let mut lines = contents.lines();
+    let answer = lines.next().map(str::trim).unwrap_or_default() == "ok";
+    let rest: Vec<&str> = lines.collect();
+    if rest.is_empty() {
+        let _ = std::fs::remove_file(&queue);
+    } else {
+        let _ = std::fs::write(&queue, rest.join("\n"));
+    }
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("confirm-log.txt"))
+    {
+        let _ = writeln!(log, "{}", message.replace('\n', "\\n"));
+    }
+    Some(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::merge_browser_args;

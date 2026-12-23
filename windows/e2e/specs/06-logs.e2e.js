@@ -1,6 +1,7 @@
 import { browser, $, $$, expect } from "@wdio/globals";
 import {
   actionButton,
+  answerConfirm,
   answerDialog,
   ensureLabAccount,
   invoke,
@@ -76,6 +77,19 @@ describe("Logs & Statistics window", () => {
     expect(text).toContain("ListObjectsV2");
     expect(text).toContain("lab");
     await shot("statistics");
+  });
+
+  it("keeps statistics when Clear Statistics is cancelled, and clears them on OK", async () => {
+    const clear = () => $("button=Clear Statistics").click();
+    const message = await answerConfirm(clear, { accept: false });
+    expect(message).toBe("Clear request statistics? Audit records are retained.");
+    await browser.pause(1000);
+    expect((await $$(".stats-table tbody tr td.logs-empty")).length).toBe(0);
+    await answerConfirm(clear);
+    await browser.waitUntil(async () => (await $$(".stats-table tbody tr td.logs-empty")).length === 1, {
+      timeoutMsg: "statistics were not cleared",
+    });
+    await shot("statistics-cleared");
   });
 
   after(async () => {

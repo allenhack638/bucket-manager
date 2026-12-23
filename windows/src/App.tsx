@@ -12,6 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask, message, open, save } from "@tauri-apps/plugin-dialog";
 import appIcon from "./assets/app-icon.png";
 import { api } from "./api";
+import { confirmAction } from "./confirm";
 import { safeFileName } from "./fileName";
 import { AUTO_CHECK_INTERVAL_MS, fetchUpdate } from "./updates";
 import { applyAppearance, initAppearance, type Appearance } from "./theme";
@@ -1012,7 +1013,7 @@ export default function App() {
   const removeAccount = async (target: Account) => {
     const message = `Remove the account "${target.name}" from Bucket Manager?\n\n`
       + "Its saved credentials are deleted from this PC. Buckets and objects in storage are not affected.";
-    if (!window.confirm(message)) return;
+    if (!(await confirmAction(message, "Remove account", "Remove"))) return;
     // Close the dialog first so an error shows in the main window, not under it.
     setDialog(null);
     try {
@@ -1111,9 +1112,8 @@ export default function App() {
 
   const deleteEntries = async (targets: ObjectEntry[]) => {
     if (!accountId || !bucket || busy || !targets.length) return;
-    if (!window.confirm(`Delete ${targets.length} item${targets.length === 1 ? "" : "s"}? This cannot be undone.`)) {
-      return;
-    }
+    const question = `Delete ${targets.length} item${targets.length === 1 ? "" : "s"}? This cannot be undone.`;
+    if (!(await confirmAction(question, "Delete", "Delete"))) return;
 
     setBusy(true);
     setError("");
@@ -1384,7 +1384,11 @@ export default function App() {
               type="button"
               title="Filter objects"
               aria-label="Filter objects"
-              onClick={() => setShowFilter((value) => !value)}
+              onClick={() => {
+                // A closed filter must not keep hiding rows out of sight.
+                if (showFilter) setFilter("");
+                setShowFilter(!showFilter);
+              }}
             >
               <Icon name="filter" />
             </button>

@@ -68,4 +68,5 @@ export const api = {
   // back to the native dialogs. See src-tauri/src/test_mode.rs.
   testDialogOpen: () => invoke<string[] | null>("test_dialog_open"),
   testDialogSave: (defaultName: string) => invoke<string | null>("test_dialog_save", { defaultName }),
+  testDialogConfirm: (message: string) => invoke<boolean | null>("test_dialog_confirm", { message }),
 };

@@ -1375,7 +1375,8 @@ pub fn run() {
             start_cross_account_transfer,
             test_menu_action,
             test_mode::test_dialog_open,
-            test_mode::test_dialog_save
+            test_mode::test_dialog_save,
+            test_mode::test_dialog_confirm
         ])
         .run(context);
 

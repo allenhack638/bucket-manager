@@ -3,7 +3,7 @@ import path from "node:path";
 import { browser, $, $$, expect } from "@wdio/globals";
 import { ACCESS_KEY, ACCOUNT, PROFILE, endpoint, serverOutage } from "../lab.js";
 import {
-  answerDialog,
+  answerConfirm,
   bucketRow,
   ensureLabAccount,
   errorBanner,
@@ -77,7 +77,7 @@ describe("Error paths", () => {
   it("removes the extra account after confirmation, deleting its saved data", async () => {
     await $("select.account-select").selectByAttribute("value", "__edit__");
     await expect($("#display-name")).toHaveValue(WRONG);
-    const message = await answerDialog(() => $("button=Remove account").click());
+    const message = await answerConfirm(() => $("button=Remove account").click());
     expect(message).toContain(`Remove the account "${WRONG}" from Bucket Manager?`);
     await $(".account-sheet").waitForExist({ reverse: true, timeout: 20000 });
     const names = [];
