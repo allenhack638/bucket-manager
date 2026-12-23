@@ -687,7 +687,11 @@ async fn upload_parts<R: Runtime>(
         offset += length as u64;
         manager.update(app, &task.id, |task| {
             task.transferred = offset;
-            task.status = "running".to_string();
+            // A part that finishes after Cancel or Pause must not flip the
+            // task back to running while it stops.
+            if !manager.is_cancelled(&task.id) && !manager.is_paused(&task.id) {
+                task.status = "running".to_string();
+            }
         });
         part_number += 1;
     }
@@ -753,6 +757,8 @@ pub async fn run_copy<R: Runtime>(
 
     let success = result.is_ok();
     let error = result.as_ref().err().cloned();
+    // The size read from the source during the copy, not the queued one.
+    let copied = manager.get(&id).map_or(task.size, |current| current.size);
     metrics.record(
         &source_account.id,
         &source_account.name,
@@ -763,7 +769,7 @@ pub async fn run_copy<R: Runtime>(
             "CopyObject"
         },
         started.elapsed().as_millis() as u64,
-        if success { task.size } else { task.transferred },
+        if success { copied } else { task.transferred },
         success,
     );
     logs.audit(
@@ -912,6 +918,20 @@ async fn copy_between_accounts<R: Runtime>(
         )
         .await?;
     } else {
+        // An earlier run may have left a multipart upload whose abort failed;
+        // a single PUT would never clean it up.
+        if let Some(stale) = manager.get(&task.id).and_then(|current| current.upload_id) {
+            s3::abort_upload(
+                destination_account,
+                destination_secret,
+                destination_bucket,
+                destination_key,
+                &stale,
+            )
+            .await
+            .map_err(|error| format!("Could not clean up the previous upload: {error}"))?;
+            manager.update(app, &task.id, |current| current.upload_id = None);
+        }
         simple_upload(
             app,
             manager,
