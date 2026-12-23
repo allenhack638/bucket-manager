@@ -35,6 +35,9 @@ pub struct AccountInput {
 pub struct AccountStore {
     path: PathBuf,
     accounts: Mutex<Vec<Account>>,
+    /// Tests keep secrets here instead of the OS credential store.
+    #[cfg(test)]
+    memory_secrets: Option<Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl AccountStore {
@@ -55,6 +58,8 @@ impl AccountStore {
         Ok(Self {
             path,
             accounts: Mutex::new(accounts),
+            #[cfg(test)]
+            memory_secrets: None,
         })
     }
 
@@ -62,6 +67,23 @@ impl AccountStore {
         Self {
             path: accounts_path().unwrap_or_else(|_| PathBuf::from("accounts.json")),
             accounts: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            memory_secrets: None,
+        }
+    }
+
+    /// A store that writes accounts.json to `path` and keeps secrets in
+    /// memory, so tests never touch the real app data or credential store.
+    #[cfg(test)]
+    pub(crate) fn in_memory(path: PathBuf, accounts: Vec<(Account, String)>) -> Self {
+        let secrets = accounts
+            .iter()
+            .map(|(account, secret)| (account.id.clone(), secret.clone()))
+            .collect();
+        Self {
+            path,
+            accounts: Mutex::new(accounts.into_iter().map(|(account, _)| account).collect()),
+            memory_secrets: Some(Mutex::new(secrets)),
         }
     }
 
@@ -83,6 +105,15 @@ impl AccountStore {
     }
 
     pub fn secret(&self, id: &str) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(secrets) = &self.memory_secrets {
+            return secrets
+                .lock()
+                .map_err(|_| "Secret store is locked.".to_string())?
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "The secret for this account is unavailable.".to_string());
+        }
         let entry = keyring::Entry::new(KEYRING_SERVICE, id).map_err(|error| error.to_string())?;
         entry.get_password().map_err(|error| {
             format!(
@@ -131,7 +162,20 @@ impl AccountStore {
         if existing_index.is_none() && secret.is_empty() {
             return Err("Secret access key is required for a new account.".to_string());
         }
-        if !secret.is_empty() {
+        #[cfg(test)]
+        let secret_saved = match &self.memory_secrets {
+            Some(secrets) if !secret.is_empty() => {
+                secrets
+                    .lock()
+                    .map_err(|_| "Secret store is locked.".to_string())?
+                    .insert(id.clone(), secret.to_string());
+                true
+            }
+            _ => false,
+        };
+        #[cfg(not(test))]
+        let secret_saved = false;
+        if !secret.is_empty() && !secret_saved {
             let entry = keyring::Entry::new(KEYRING_SERVICE, &id)
                 .map_err(|error| format!("Could not open Windows Credential Manager: {error}"))?;
             entry
@@ -180,6 +224,13 @@ impl AccountStore {
             return Err("Account not found.".to_string());
         }
         self.write(&accounts)?;
+        #[cfg(test)]
+        if let Some(secrets) = &self.memory_secrets {
+            if let Ok(mut secrets) = secrets.lock() {
+                secrets.remove(id);
+            }
+            return Ok(());
+        }
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, id) {
             let _ = entry.delete_credential();
         }
