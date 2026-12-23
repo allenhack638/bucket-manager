@@ -18,9 +18,9 @@ describe("Browse", () => {
   });
 
   it("opens a bucket and lists folders first, then files", async () => {
-    await openBucket("lab");
-    await expect(bucketRow("lab")).toHaveElementClass("selected");
-    expect(await breadcrumbs()).toEqual(["/", "lab/"]);
+    await openBucket("lab-browse");
+    await expect(bucketRow("lab-browse")).toHaveElementClass("selected");
+    expect(await breadcrumbs()).toEqual(["/", "lab-browse/"]);
     expect(await rowNames()).toEqual(["docs", "photos", "notes.txt", "readme.txt"]);
     await expect(row("docs").$(".type-cell")).toHaveText("Folder");
     await expect(row("readme.txt").$(".type-cell")).toHaveText("Text File");
@@ -31,16 +31,16 @@ describe("Browse", () => {
 
   it("opens nested folders and walks back with the breadcrumbs", async () => {
     await openFolder("docs");
-    expect(await breadcrumbs()).toEqual(["/", "lab/", "docs/"]);
+    expect(await breadcrumbs()).toEqual(["/", "lab-browse/", "docs/"]);
     expect(await rowNames()).toEqual(["deep", "guide.txt"]);
     await openFolder("deep");
-    expect(await breadcrumbs()).toEqual(["/", "lab/", "docs/", "deep/"]);
+    expect(await breadcrumbs()).toEqual(["/", "lab-browse/", "docs/", "deep/"]);
     expect(await rowNames()).toEqual(["inner.txt"]);
     await shot("nested-folder");
 
     await goToBreadcrumb("docs/");
     expect(await rowNames()).toEqual(["deep", "guide.txt"]);
-    await goToBreadcrumb("lab/");
+    await goToBreadcrumb("lab-browse/");
     expect(await rowNames()).toEqual(["docs", "photos", "notes.txt", "readme.txt"]);
   });
 
@@ -58,8 +58,8 @@ describe("Browse", () => {
     await openBucket("alpha");
     expect(await breadcrumbs()).toEqual(["/", "alpha/"]);
     expect(await rowNames()).toContain("photos");
-    await openBucket("lab");
-    expect(await breadcrumbs()).toEqual(["/", "lab/"]);
+    await openBucket("lab-browse");
+    expect(await breadcrumbs()).toEqual(["/", "lab-browse/"]);
   });
 
   it("refreshes with F5 without reloading the app", async () => {
@@ -78,6 +78,6 @@ describe("Browse", () => {
     await openFolder("emptyfolder");
     await expect($(".table-message")).toHaveText("This folder is empty.");
     await goToBreadcrumb("alpha/");
-    await openBucket("lab");
+    await openBucket("lab-browse");
   });
 });

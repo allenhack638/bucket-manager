@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { browser, $, $$, expect } from "@wdio/globals";
-import { ACCESS_KEY, ACCOUNT, PROFILE, SCREENSHOTS, SECRET, endpoint } from "./lab.js";
+import { ACCESS_KEY, ACCOUNT, PROFILE, SCREENSHOTS, SECRET, endpoint, serverStats } from "./lab.js";
 
 let shotCounter = 0;
 
@@ -67,6 +67,22 @@ export async function breadcrumbs() {
 
 export async function countLabel() {
   return (await $(".count-label").getText()).trim();
+}
+
+/** Waits until the listing shows exactly these rows, in this order. */
+export async function expectRows(names) {
+  let last = [];
+  await browser
+    .waitUntil(
+      async () => {
+        last = await rowNames();
+        return JSON.stringify(last) === JSON.stringify(names);
+      },
+      { timeoutMsg: "rows did not match" },
+    )
+    .catch(() => {
+      throw new Error(`expected rows ${JSON.stringify(names)}, saw ${JSON.stringify(last)}`);
+    });
 }
 
 export function actionButton(kind) {
@@ -200,7 +216,12 @@ export async function answerConfirm(trigger, { accept = true } = {}) {
   const before = asked().length;
   fs.writeFileSync(path.join(directory, "confirm.txt"), accept ? "ok" : "cancel");
   await trigger();
-  await browser.waitUntil(async () => asked().length > before, { timeoutMsg: "no confirmation was asked" });
+  try {
+    await browser.waitUntil(async () => asked().length > before, { timeoutMsg: "no confirmation was asked" });
+  } finally {
+    // The app consumes the answer; make sure an unused one cannot leak on.
+    fs.rmSync(path.join(directory, "confirm.txt"), { force: true });
+  }
   return asked()[before].replaceAll("\\n", "\n");
 }
 
@@ -237,3 +258,10 @@ export async function ensureLabAccount() {
 }
 
 export { expect };
+
+/** fake_s3 counters for every request that lists, reads, writes or deletes. */
+export async function requestCounts() {
+  const stats = await serverStats();
+  const kinds = ["list", "getObject", "put", "delete", "createMultipart", "uploadPart"];
+  return Object.fromEntries(kinds.map((kind) => [kind, stats[kind] ?? 0]));
+}

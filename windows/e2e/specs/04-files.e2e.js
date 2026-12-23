@@ -15,6 +15,7 @@ import {
   openBucket,
   openFolder,
   queueUploadDialog,
+  requestCounts,
   row,
   rowCheckbox,
   rowNames,
@@ -58,9 +59,11 @@ describe("Files: upload, download, folders, delete, buckets", () => {
 
   it("a cancelled Upload dialog uploads nothing", async () => {
     const before = await serverObjects();
+    const requests = await requestCounts();
     await actionButton("upload").click();
     await browser.pause(1000);
     expect(await serverObjects()).toEqual(before);
+    expect(await requestCounts()).toEqual(requests);
     expect(await errorBanner()).toBe("");
   });
 
@@ -89,16 +92,21 @@ describe("Files: upload, download, folders, delete, buckets", () => {
 
   it("cancelling the New Folder prompt creates nothing", async () => {
     const before = await serverObjects();
+    const requests = await requestCounts();
     await answerDialog(() => actionButton("folder").click(), { accept: false });
     await browser.pause(500);
     expect(await serverObjects()).toEqual(before);
+    expect(await requestCounts()).toEqual(requests);
   });
 
   it("asks before deleting, and dismissing keeps the file", async () => {
     await rowCheckbox(UPLOAD_B).click();
+    const requests = await requestCounts();
     const message = await answerConfirm(() => actionButton("delete").click(), { accept: false });
     expect(message).toBe("Delete 1 item? This cannot be undone.");
     await browser.pause(500);
+    // No DeleteObject (or any other request) reached the server.
+    expect(await requestCounts()).toEqual(requests);
     expect(await rowNames()).toContain(UPLOAD_B);
     expect((await serverObjects())[`lab/docs/${UPLOAD_B}`]).toBeDefined();
   });
@@ -165,9 +173,11 @@ describe("Files: upload, download, folders, delete, buckets", () => {
     // least do nothing harmful.
     const before = await serverObjects();
     await rowCheckbox("notes.txt").click();
+    const requests = await requestCounts();
     await $('button[aria-label="Rename selected object"]').click();
     await browser.pause(500);
     expect(await serverObjects()).toEqual(before);
+    expect(await requestCounts()).toEqual(requests);
     expect(await rowNames()).toContain("notes.txt");
     await rowCheckbox("notes.txt").click();
   });

@@ -23,14 +23,30 @@ export function endpoint() {
   return `http://127.0.0.1:${port}`;
 }
 
-/** Objects that exist before the first spec runs. */
-export const SEED = {
-  "lab/readme.txt": "hello lab\n",
-  "lab/notes.txt": "lab notes\n",
-  "lab/docs/guide.txt": "the guide\n",
-  "lab/docs/deep/inner.txt": "inner file\n",
-  "lab/photos/cat.jpg": "not really a jpeg\n",
+const LAYOUT = {
+  "readme.txt": "hello lab\n",
+  "notes.txt": "lab notes\n",
+  "docs/guide.txt": "the guide\n",
+  "docs/deep/inner.txt": "inner file\n",
+  "photos/cat.jpg": "not really a jpeg\n",
 };
+
+/**
+ * Objects that exist before the first spec runs. "lab" is for specs that
+ * change things; "lab-browse" holds the same layout and is only ever read,
+ * so the browsing and selection specs do not depend on spec order.
+ */
+export const SEED = Object.fromEntries(
+  ["lab", "lab-browse"].flatMap((bucket) =>
+    Object.entries(LAYOUT).map(([key, body]) => [`${bucket}/${key}`, body]),
+  ),
+);
+
+/** fake_s3's request counters (list, getObject, put, delete, …). */
+export async function serverStats() {
+  const response = await fetch(`${endpoint()}/__stats`);
+  return response.json();
+}
 
 export async function seed(base) {
   for (const [full, body] of Object.entries(SEED)) {

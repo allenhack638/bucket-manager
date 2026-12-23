@@ -90,7 +90,7 @@ describe("Error paths", () => {
 
   it("reports a stopped server readably and recovers when it is back", async () => {
     await $("select.account-select").selectByVisibleText(ACCOUNT);
-    await openBucket("lab");
+    await openBucket("lab-browse");
     await openFolder("docs");
     expect(await rowNames()).toEqual(["deep", "guide.txt"]);
 

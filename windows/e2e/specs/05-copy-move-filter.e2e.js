@@ -2,8 +2,8 @@ import { browser, $, $$, expect } from "@wdio/globals";
 import { SEED, serverObjects } from "../lab.js";
 import {
   actionButton,
-  countLabel,
   ensureLabAccount,
+  expectRows,
   goToBreadcrumb,
   openBucket,
   openFolder,
@@ -11,7 +11,6 @@ import {
   rowNames,
   shot,
   waitForNoRow,
-  waitForRow,
   waitForTransfer,
 } from "../helpers.js";
 
@@ -50,7 +49,7 @@ describe("Copy to, Move to, conflicts and filter", () => {
     await submitSheet(sheet);
     await sheet.waitForExist({ reverse: true, timeout: 20000 });
     await waitForTransfer("Copy readme.txt");
-    expect(await countLabel()).not.toContain("selected");
+    await expect($(".count-label")).not.toHaveText(expect.stringContaining("selected"));
     const objects = await serverObjects();
     expect(objects["lab-archive/readme.txt"]).toBe(SEED["lab/readme.txt"].length);
     expect(objects["lab/readme.txt"]).toBe(SEED["lab/readme.txt"].length);
@@ -67,7 +66,7 @@ describe("Copy to, Move to, conflicts and filter", () => {
     // The sheet stays open; Esc closes it and keeps the selection.
     await browser.keys("Escape");
     await sheet.waitForExist({ reverse: true });
-    expect(await countLabel()).toContain("1 selected");
+    await expect($(".count-label")).toHaveText(expect.stringContaining("1 selected"));
   });
 
   it("refuses to copy an object onto itself", async () => {
@@ -120,20 +119,18 @@ describe("Copy to, Move to, conflicts and filter", () => {
     const field = $(".filter-field");
     await field.waitForDisplayed();
     await field.setValue("READ");
-    await browser.waitUntil(async () => (await rowNames()).length === 1);
-    expect(await rowNames()).toEqual(["readme.txt"]);
-    expect(await countLabel()).toBe("1 item (10 bytes)");
+    await expectRows(["readme.txt"]);
+    await expect($(".count-label")).toHaveText("1 item (10 bytes)");
     await shot("filtered");
     await field.setValue("zzz");
     await expect($(".table-message")).toHaveText("No matching objects.");
     await field.setValue("o");
-    expect(await rowNames()).toEqual(["docs", "photos"]);
+    await expectRows(["docs", "photos"]);
   });
 
   it("closing the filter shows every object again", async () => {
     await $('button[aria-label="Filter objects"]').click();
     await $(".filter-field").waitForExist({ reverse: true });
-    await waitForRow("readme.txt");
-    expect(await rowNames()).toEqual(["docs", "photos", "readme.txt"]);
+    await expectRows(["docs", "photos", "readme.txt"]);
   });
 });
